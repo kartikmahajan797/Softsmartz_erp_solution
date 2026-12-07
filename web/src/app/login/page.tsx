@@ -3,12 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Eye, EyeOff, KeyRound, Loader2, ShieldCheck, Tablet } from "lucide-react";
+import { Check, Eye, EyeOff, KeyRound, Loader2, ShieldCheck, Tablet } from "lucide-react";
 import { toast } from "sonner";
 import { Logo } from "@/components/shell/sidebar";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input } from "@/components/ui/form";
-import { useApp } from "@/lib/store/app";
+import { findAccount, ROLES, useApp } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
 
 const T = {
@@ -22,13 +22,6 @@ const T = {
     signIn: "Sign in",
     operator: "Operator on a shop-floor terminal?",
     operatorCta: "Sign in with PIN",
-    otpTitle: "Two-step verification",
-    otpSub: "Enter the 6-digit code from your authenticator app.",
-    verify: "Verify and continue",
-    back: "Back",
-    resend: "Use a backup code instead",
-    noAccount: "New factory?",
-    start: "Start onboarding",
   },
   hi: {
     welcome: "फिर से स्वागत है",
@@ -40,13 +33,6 @@ const T = {
     signIn: "साइन इन",
     operator: "शॉप-फ्लोर टर्मिनल पर ऑपरेटर?",
     operatorCta: "PIN से साइन इन",
-    otpTitle: "दो-चरण सत्यापन",
-    otpSub: "अपने ऑथेंटिकेटर ऐप से 6 अंकों का कोड डालें।",
-    verify: "सत्यापित करें",
-    back: "वापस",
-    resend: "बैकअप कोड इस्तेमाल करें",
-    noAccount: "नई फैक्ट्री?",
-    start: "ऑनबोर्डिंग शुरू करें",
   },
 };
 
@@ -60,56 +46,39 @@ export default function LoginPage() {
   const router = useRouter();
   const lang = useApp((s) => s.lang);
   const setLang = useApp((s) => s.setLang);
+  const signIn = useApp((s) => s.signIn);
+  const signedIn = useApp((s) => s.signedIn);
   const t = T[lang];
-  const [step, setStep] = React.useState<"password" | "otp">("password");
-  const [email, setEmail] = React.useState("rajesh@shaktiprecision.in");
+  const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [show, setShow] = React.useState(false);
-  const [errors, setErrors] = React.useState<{ email?: string; password?: string; otp?: string }>({});
+  const [errors, setErrors] = React.useState<{ email?: string; password?: string }>({});
   const [loading, setLoading] = React.useState(false);
-  const [otp, setOtp] = React.useState<string[]>(Array(6).fill(""));
-  const otpRefs = React.useRef<(HTMLInputElement | null)[]>([]);
+
+  // Already signed in on this device: go straight to the workspace.
+  React.useEffect(() => {
+    if (signedIn) router.replace("/dashboard");
+  }, [signedIn, router]);
 
   const submitPassword = (e: React.FormEvent) => {
     e.preventDefault();
     const err: typeof errors = {};
     if (!/^\S+@\S+\.\S+$/.test(email)) err.email = "Enter a valid email address";
-    if (password.length < 8) err.password = "Password must be at least 8 characters";
+    if (!password) err.password = "Enter your password";
     setErrors(err);
     if (Object.keys(err).length) return;
     setLoading(true);
     setTimeout(() => {
       setLoading(false);
-      setStep("otp");
-      setTimeout(() => otpRefs.current[0]?.focus(), 50);
-    }, 700);
-  };
-
-  const submitOtp = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const code = otp.join("");
-    if (code.length < 6) return setErrors({ otp: "Enter all 6 digits" });
-    setErrors({});
-    setLoading(true);
-    setTimeout(() => {
-      toast.success("Signed in", { description: "New sign-in recorded in the audit log" });
+      const acc = findAccount(email);
+      if (!acc || acc.password !== password) {
+        setErrors({ password: "Incorrect email or password" });
+        return;
+      }
+      signIn(acc.role);
+      toast.success(`Welcome, ${ROLES[acc.role].user.split(" ")[0]}`, { description: `Signed in as ${ROLES[acc.role].label}` });
       router.push("/dashboard");
     }, 700);
-  };
-
-  const setDigit = (i: number, v: string) => {
-    const digits = v.replace(/\D/g, "");
-    if (digits.length > 1) {
-      const next = [...otp];
-      digits.slice(0, 6 - i).split("").forEach((d, k) => (next[i + k] = d));
-      setOtp(next);
-      otpRefs.current[Math.min(i + digits.length, 5)]?.focus();
-      return;
-    }
-    const next = [...otp];
-    next[i] = digits;
-    setOtp(next);
-    if (digits && i < 5) otpRefs.current[i + 1]?.focus();
   };
 
   return (
@@ -143,7 +112,7 @@ export default function LoginPage() {
         <div className="relative flex items-center justify-between text-xs text-white/45">
           <span>Data hosted in India · AWS Mumbai</span>
           <span className="flex items-center gap-1.5">
-            <ShieldCheck className="size-3.5" /> 2FA · audit-logged
+            <ShieldCheck className="size-3.5" /> Encrypted · audit-logged
           </span>
         </div>
       </aside>
@@ -177,7 +146,6 @@ export default function LoginPage() {
 
         <div className="flex flex-1 items-center justify-center px-6 pb-10 sm:px-10">
           <div className="w-full max-w-[380px]">
-            {step === "password" ? (
               <form onSubmit={submitPassword} noValidate className="anim-fade">
                 <h2 className="text-2xl font-semibold tracking-tight">{t.welcome}</h2>
                 <p className="mt-1 text-sm text-ink-3">{t.sub}</p>
@@ -191,6 +159,7 @@ export default function LoginPage() {
                       autoComplete="email"
                       className="h-10"
                       value={email}
+                      placeholder="name@company.com"
                       aria-invalid={!!errors.email}
                       onChange={(e) => setEmail(e.target.value)}
                     />
@@ -256,71 +225,7 @@ export default function LoginPage() {
                   </span>
                   <KeyRound className="size-4 text-ink-3" />
                 </Link>
-
-                <p className="mt-8 text-center text-sm text-ink-3">
-                  {t.noAccount}{" "}
-                  <Link href="/onboarding" className="font-medium text-primary-700 hover:underline">{t.start}</Link>
-                </p>
               </form>
-            ) : (
-              <form onSubmit={submitOtp} className="anim-fade">
-                <button
-                  type="button"
-                  onClick={() => { setStep("password"); setOtp(Array(6).fill("")); setErrors({}); }}
-                  className="mb-6 inline-flex items-center gap-1 text-sm text-ink-3 hover:text-ink"
-                >
-                  <ArrowLeft className="size-4" /> {t.back}
-                </button>
-                <span className="flex size-11 items-center justify-center rounded-full bg-primary-50 text-primary-600">
-                  <ShieldCheck className="size-5" />
-                </span>
-                <h2 className="mt-4 text-2xl font-semibold tracking-tight">{t.otpTitle}</h2>
-                <p className="mt-1 text-sm text-ink-3">{t.otpSub}</p>
-                <p className="mt-1 text-xs text-ink-3">Signing in as <span className="font-medium text-ink-2">{email}</span></p>
-
-                <fieldset className="mt-7">
-                  <legend className="sr-only">6-digit code</legend>
-                  <div className="flex justify-between gap-2">
-                    {otp.map((d, i) => (
-                      <input
-                        key={i}
-                        ref={(el) => { otpRefs.current[i] = el; }}
-                        value={d}
-                        inputMode="numeric"
-                        autoComplete={i === 0 ? "one-time-code" : "off"}
-                        maxLength={6}
-                        aria-label={`Digit ${i + 1}`}
-                        aria-invalid={!!errors.otp && !d}
-                        onChange={(e) => setDigit(i, e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Backspace" && !otp[i] && i > 0) otpRefs.current[i - 1]?.focus();
-                        }}
-                        className={cn(
-                          "tabular h-12 w-full min-w-0 rounded-lg border border-line-strong bg-surface text-center text-xl font-semibold shadow-xs outline-none",
-                          "focus:border-primary-500 focus:ring-3 focus:ring-primary-500/15 aria-invalid:border-danger",
-                        )}
-                      />
-                    ))}
-                  </div>
-                  {errors.otp && <p className="mt-2 text-xs text-danger">{errors.otp}</p>}
-                </fieldset>
-
-                <Button type="submit" variant="primary" size="lg" className="mt-6 w-full justify-center" disabled={loading}>
-                  {loading && <Loader2 className="animate-spin" />}
-                  {t.verify}
-                </Button>
-                <button
-                  type="button"
-                  className="mt-4 w-full text-center text-sm font-medium text-primary-700 hover:underline"
-                  onClick={() => toast("Enter one of your 10 backup codes")}
-                >
-                  {t.resend}
-                </button>
-                <p className="mt-8 rounded-lg bg-surface-3 px-3 py-2.5 text-xs text-ink-2">
-                  2FA is mandatory for Owner and Accountant roles. Lost your device? Ask another admin to reset it from Users & roles.
-                </p>
-              </form>
-            )}
           </div>
         </div>
 

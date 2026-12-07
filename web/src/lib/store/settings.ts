@@ -85,6 +85,7 @@ type Matrix = Record<RoleKey, Record<string, Perm[]>>;
 const all: Perm[] = ["read", "create", "approve", "post"];
 const seedMatrix: Matrix = {
   owner: Object.fromEntries(MODULES.map((m) => [m, all])) as Record<string, Perm[]>,
+  manager: { Sales: ["read", "create", "approve"], Purchase: ["read", "create", "approve"], Inventory: ["read", "create", "approve"], Manufacturing: all, "Job-work": ["read", "create", "approve"], "Finance & GST": [], Reports: ["read"], Settings: [] },
   production: { Sales: ["read"], Purchase: ["read", "create"], Inventory: ["read", "create", "approve"], Manufacturing: all, "Job-work": ["read", "create"], "Finance & GST": [], Reports: ["read"], Settings: [] },
   store: { Sales: ["read"], Purchase: ["read", "create"], Inventory: ["read", "create"], Manufacturing: ["read"], "Job-work": ["read", "create", "post"], "Finance & GST": [], Reports: [], Settings: [] },
   accountant: { Sales: ["read"], Purchase: ["read", "post"], Inventory: ["read"], Manufacturing: [], "Job-work": ["read"], "Finance & GST": all, Reports: ["read"], Settings: [] },
@@ -93,6 +94,7 @@ const seedMatrix: Matrix = {
 
 const seedFieldRules: Record<RoleKey, { cost: boolean; rate: boolean; margin: boolean }> = {
   owner: { cost: true, rate: true, margin: true },
+  manager: { cost: true, rate: true, margin: false },
   production: { cost: true, rate: true, margin: false },
   store: { cost: false, rate: false, margin: false },
   accountant: { cost: true, rate: true, margin: true },
@@ -156,6 +158,7 @@ export const useSettings = create<SettingsState>()((set) => ({
   ],
   users: [
     { id: "u1", name: "Rajesh Agarwal", email: "rajesh@shaktiprecision.in", phone: "+91 98220 40011", role: "owner", twoFactor: true, lastActive: "2026-10-02T14:01:00", status: "active" },
+    { id: "u7", name: "Arjun Mehta", email: "arjunmehta.shakti@gmail.com", phone: "+91 98221 36470", role: "manager", twoFactor: true, lastActive: "2026-10-02T13:58:00", status: "active" },
     { id: "u2", name: "Prakash Deshmukh", email: "prakash@shaktiprecision.in", phone: "+91 98220 40012", role: "production", twoFactor: false, lastActive: "2026-10-02T13:55:00", status: "active" },
     { id: "u3", name: "Santosh Kale", email: "santosh@shaktiprecision.in", phone: "+91 98220 40013", role: "store", twoFactor: false, lastActive: "2026-10-02T13:41:00", status: "active" },
     { id: "u4", name: "Meera Iyer", email: "meera@shaktiprecision.in", phone: "+91 98220 40014", role: "accountant", twoFactor: true, lastActive: "2026-10-02T13:20:00", status: "active" },

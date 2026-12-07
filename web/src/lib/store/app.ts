@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 /** Roles from architecture §5.1. Switchable in the user menu to demo RBAC. */
-export type RoleKey = "owner" | "production" | "store" | "accountant" | "sales";
+export type RoleKey = "owner" | "manager" | "production" | "store" | "accountant" | "sales";
 
 export interface RoleDef {
   key: RoleKey;
@@ -24,6 +24,11 @@ export const ROLES: Record<RoleKey, RoleDef> = {
   owner: {
     key: "owner", label: "Owner / Admin", user: "Rajesh Agarwal", initials: "RA", email: "rajesh@shaktiprecision.in",
     modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "finance", "reports", "approvals", "admin", "settings", "platform"],
+    seesCost: true, approves: true,
+  },
+  manager: {
+    key: "manager", label: "Plant manager", user: "Arjun Mehta", initials: "AM", email: "arjunmehta.shakti@gmail.com",
+    modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "reports", "approvals"],
     seesCost: true, approves: true,
   },
   production: {
@@ -48,6 +53,23 @@ export const ROLES: Record<RoleKey, RoleDef> = {
   },
 };
 
+/**
+ * Sign-in accounts for the review build: email + password. Replace with the real
+ * auth service when the API lands.
+ */
+export interface Account {
+  email: string;
+  password: string;
+  role: RoleKey;
+}
+
+export const ACCOUNTS: Account[] = [
+  { email: "rajesh@shaktiprecision.in", password: "Shakti@2026", role: "owner" },
+  { email: "arjunmehta.shakti@gmail.com", password: "Arjun@2026", role: "manager" },
+];
+
+export const findAccount = (email: string) => ACCOUNTS.find((a) => a.email === email.trim().toLowerCase());
+
 export interface Notification {
   id: string;
   title: string;
@@ -60,10 +82,13 @@ export interface Notification {
 
 interface AppState {
   role: RoleKey;
+  signedIn: boolean;
   sidebarCollapsed: boolean;
   lang: "en" | "hi";
   notifications: Notification[];
   setRole: (r: RoleKey) => void;
+  signIn: (r: RoleKey) => void;
+  signOut: () => void;
   toggleSidebar: () => void;
   setLang: (l: "en" | "hi") => void;
   markAllRead: () => void;
@@ -83,10 +108,13 @@ export const useApp = create<AppState>()(
   persist(
     (set) => ({
       role: "owner",
+      signedIn: false,
       sidebarCollapsed: false,
       lang: "en",
       notifications: seedNotifications,
       setRole: (role) => set({ role }),
+      signIn: (role) => set({ role, signedIn: true }),
+      signOut: () => set({ signedIn: false }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setLang: (lang) => set({ lang }),
       markAllRead: () => set((s) => ({ notifications: s.notifications.map((n) => ({ ...n, read: true })) })),
@@ -99,7 +127,7 @@ export const useApp = create<AppState>()(
           ],
         })),
     }),
-    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang }) },
+    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, signedIn: s.signedIn, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang }) },
   ),
 );
 

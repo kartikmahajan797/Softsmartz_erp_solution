@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { ShieldAlert } from "lucide-react";
+import Link from "next/link";
+import { Lock, ShieldAlert } from "lucide-react";
 import { Sidebar } from "./sidebar";
 import { Header } from "./header";
 import { AppLauncher, CommandPalette } from "./launcher";
-import { useApp } from "@/lib/store/app";
+import { useApp, useRole } from "@/lib/store/app";
+import { moduleForPath } from "@/lib/nav";
 import { usePlatform } from "@/lib/store/platform";
 import { Button } from "@/components/ui/button";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -18,8 +20,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileNav, setMobileNav] = React.useState(false);
   const [hydrated, setHydrated] = React.useState(false);
   const pathname = usePathname();
+  const router = useRouter();
+  const signedIn = useApp((s) => s.signedIn);
+  const role = useRole();
+  const owner = moduleForPath(pathname);
+  const allowed = !owner || role.modules.includes(owner.key);
 
   React.useEffect(() => setHydrated(true), []);
+  React.useEffect(() => {
+    if (hydrated && !signedIn) router.replace("/login");
+  }, [hydrated, signedIn, router]);
   React.useEffect(() => setMobileNav(false), [pathname]);
 
   React.useEffect(() => {
@@ -37,6 +47,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Wait for the saved session to load, and never flash the workspace to a signed-out visitor.
+  if (!hydrated || !signedIn) return <div className="min-h-screen bg-surface" />;
+
   return (
     <div className="min-h-full">
       <a href="#main" className="sr-only z-50 rounded bg-primary-600 px-3 py-2 text-white focus:not-sr-only focus:fixed focus:top-2 focus:left-2">
@@ -52,11 +65,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {hydrated && <SupportSessionBanner />}
         <Header onOpenLauncher={() => setLauncher(true)} onOpenSearch={() => setSearch(true)} onOpenMobileNav={() => setMobileNav(true)} />
         <main id="main" className="flex flex-1 flex-col">
-          {children}
+          {allowed ? children : <NoAccess module={owner?.label ?? "this page"} roleLabel={role.label} />}
         </main>
       </div>
       <AppLauncher open={launcher} onOpenChange={setLauncher} />
       <CommandPalette open={search} onOpenChange={setSearch} />
+    </div>
+  );
+}
+
+function NoAccess({ module, roleLabel }: { module: string; roleLabel: string }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
+      <span className="flex size-12 items-center justify-center rounded-full bg-surface-3 text-ink-3">
+        <Lock className="size-5" />
+      </span>
+      <h1 className="mt-4 text-lg font-semibold">You don&apos;t have access to {module}</h1>
+      <p className="mt-1 max-w-sm text-sm text-ink-3">
+        Your role ({roleLabel}) doesn&apos;t include this module. Ask the workspace owner if you need access.
+      </p>
+      <Link href="/dashboard" className="mt-5">
+        <Button variant="primary">Go to dashboard</Button>
+      </Link>
     </div>
   );
 }

@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Bell,
   Building2,
-  Check,
   CheckCircle2,
   CircleHelp,
   CircleUser,
@@ -33,7 +32,8 @@ import {
   PopoverTrigger,
   Tip,
 } from "@/components/ui/overlay";
-import { ROLES, type RoleKey, useApp, useRole } from "@/lib/store/app";
+import { useApp, useRole } from "@/lib/store/app";
+import { moduleForPath } from "@/lib/nav";
 import { company } from "@/lib/data/masters";
 import { cn, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
@@ -51,6 +51,8 @@ export function Header({
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const setLang = useApp((s) => s.setLang);
+  const signOut = useApp((s) => s.signOut);
+  const can = (m: string) => role.modules.includes(m);
 
   return (
     <header className="sticky top-0 z-20 flex h-[var(--header-h)] items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur sm:px-4">
@@ -109,12 +111,12 @@ export function Header({
           </MenuTrigger>
           <MenuContent className="w-56">
             <MenuLabel>Create</MenuLabel>
-            <MenuItem onSelect={() => router.push("/sales/orders/new")}>Sales order</MenuItem>
-            <MenuItem onSelect={() => router.push("/purchase/orders")}>Purchase order</MenuItem>
-            <MenuItem onSelect={() => router.push("/manufacturing/work-orders")}>Work order</MenuItem>
-            <MenuItem onSelect={() => router.push("/jobwork/challans")}>Job-work challan</MenuItem>
-            <MenuItem onSelect={() => router.push("/finance/invoices")}>Invoice</MenuItem>
-            <MenuItem onSelect={() => router.push("/inventory/items")}>Item</MenuItem>
+            {can("sales") && <MenuItem onSelect={() => router.push("/sales/orders/new")}>Sales order</MenuItem>}
+            {can("purchase") && <MenuItem onSelect={() => router.push("/purchase/orders")}>Purchase order</MenuItem>}
+            {can("manufacturing") && <MenuItem onSelect={() => router.push("/manufacturing/work-orders")}>Work order</MenuItem>}
+            {can("jobwork") && <MenuItem onSelect={() => router.push("/jobwork/challans")}>Job-work challan</MenuItem>}
+            {can("finance") && <MenuItem onSelect={() => router.push("/finance/invoices")}>Invoice</MenuItem>}
+            {can("inventory") && <MenuItem onSelect={() => router.push("/inventory/items")}>Item</MenuItem>}
           </MenuContent>
         </Menu>
 
@@ -158,47 +160,27 @@ export function Header({
               <div className="text-xs text-ink-3">{role.email}</div>
             </div>
             <MenuSeparator />
-            <MenuLabel>Demo: view as role</MenuLabel>
-            <RoleSwitcher />
-            <MenuSeparator />
             <MenuItem icon={<CircleUser />} onSelect={() => router.push("/profile")}>
               My profile & security
             </MenuItem>
-            <MenuItem icon={<UserCog />} onSelect={() => router.push("/settings/users")}>
-              Users & roles
-            </MenuItem>
-            <MenuItem icon={<LogOut />} onSelect={() => router.push("/login")}>
+            {can("admin") && (
+              <MenuItem icon={<UserCog />} onSelect={() => router.push("/settings/users")}>
+                Users & roles
+              </MenuItem>
+            )}
+            <MenuItem
+              icon={<LogOut />}
+              onSelect={() => {
+                signOut();
+                router.push("/login");
+              }}
+            >
               Sign out
             </MenuItem>
           </MenuContent>
         </Menu>
       </div>
     </header>
-  );
-}
-
-function RoleSwitcher() {
-  const current = useApp((s) => s.role);
-  const setRole = useApp((s) => s.setRole);
-  const router = useRouter();
-  return (
-    <>
-      {(Object.keys(ROLES) as RoleKey[]).map((k) => (
-        <MenuItem
-          key={k}
-          icon={<Check className={cn(k === current ? "opacity-100 !text-primary-600" : "opacity-0")} />}
-          onSelect={() => {
-            setRole(k);
-            toast.success(`Now viewing as ${ROLES[k].label}`, {
-              description: ROLES[k].seesCost ? "Full access to cost fields" : "Cost and margin fields hidden by field rules",
-            });
-            router.push("/dashboard");
-          }}
-        >
-          {ROLES[k].label}
-        </MenuItem>
-      ))}
-    </>
   );
 }
 
@@ -210,7 +192,12 @@ const kindIcon = {
 };
 
 function Notifications() {
-  const notifications = useApp((s) => s.notifications);
+  const role = useRole();
+  const all = useApp((s) => s.notifications);
+  const notifications = all.filter((n) => {
+    const m = n.href ? moduleForPath(n.href) : undefined;
+    return !m || role.modules.includes(m.key);
+  });
   const markAllRead = useApp((s) => s.markAllRead);
   const markRead = useApp((s) => s.markRead);
   const unread = notifications.filter((n) => !n.read).length;
@@ -254,7 +241,9 @@ function Notifications() {
           ))}
         </ul>
         <div className="flex items-center justify-between px-4 py-2.5 text-xs">
-          <Link href="/settings/notifications" className="text-ink-3 hover:text-ink">Preferences</Link>
+          {role.modules.includes("settings") ? (
+            <Link href="/settings/notifications" className="text-ink-3 hover:text-ink">Preferences</Link>
+          ) : <span />}
           <Link href="/notifications" className="font-medium text-primary-700 hover:underline">View all</Link>
         </div>
       </PopoverContent>

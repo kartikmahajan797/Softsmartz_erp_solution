@@ -74,6 +74,7 @@ const recent = [
 
 export default function DashboardPage() {
   const role = useRole();
+  const seesFinance = role.modules.includes("finance");
   const lang = useApp((s) => s.lang);
   const orders = useSales((s) => s.orders);
   const deliveries = useSales((s) => s.deliveries);
@@ -170,7 +171,7 @@ export default function DashboardPage() {
             href="/sales/orders"
           />
           <Kpi icon={<Boxes />} label="Below reorder level" value={`${lowStock.length} items`} sub={<span className="text-warning">{lowStock.filter((i) => i.onHand - i.reserved < 0).length} short for open orders</span>} href="/inventory/stock" />
-          {role.seesCost ? (
+          {seesFinance ? (
             <Kpi
               icon={<ArrowDownLeft />}
               label="Cash in / out today"
@@ -184,6 +185,8 @@ export default function DashboardPage() {
               sub={`Bank balance ${formatLakh(cash.bank)}`}
               href="/finance/payments"
             />
+          ) : role.approves ? (
+            <Kpi icon={<CheckCheck />} label="Waiting for you" value={`${approvals} approvals`} sub="POs, stock adjustment, leave" href="/approvals" />
           ) : (
             <Kpi icon={<CheckCheck />} label="GRNs today" value="3" sub="1 with rejected qty" href="/purchase/receipts" />
           )}
@@ -384,7 +387,11 @@ export default function DashboardPage() {
           <Card title="Needs attention" bodyClassName="p-2">
             <ul className="space-y-1">
               <Attention href="/approvals" icon={<CheckCheck />} tone="warning" title={`${approvals} approvals waiting`} body="PO over limit, credit override, stock adjustment" />
-              <Attention href="/finance/einvoice" icon={<FileWarning />} tone="danger" title="1 e-invoice failed" body="INV/26-27/0412 · GSP timeout · auto-retry on" />
+              {seesFinance ? (
+                <Attention href="/finance/einvoice" icon={<FileWarning />} tone="danger" title="1 e-invoice failed" body="INV/26-27/0412 · GSP timeout · auto-retry on" />
+              ) : (
+                <Attention href="/purchase/receipts" icon={<FileWarning />} tone="warning" title="2 GRNs pending QC" body="Mahalaxmi Steel · EN8 bar 40 mm · since 11:20" />
+              )}
               <Attention href="/manufacturing/sync-exceptions" icon={<CloudOff />} tone="danger" title="2 shop-floor sync exceptions" body="Qty over released on JC-2026-00409" />
               <Attention href="/jobwork/challans" icon={<Timer />} tone="warning" title="1 job-work challan near limit" body="JWC/26-27/0031 · 18 days to 1-year limit" />
               <Attention href="/manufacturing/work-centres" icon={<AlertTriangle />} tone="danger" title="VMC 01 down since 08:51" body="Spindle alarm — maintenance called" />
@@ -393,7 +400,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
-          {role.seesCost ? (
+          {seesFinance ? (
             <Card title="Receivables ageing" action={<Link href="/finance/ageing" className="text-xs font-medium text-primary-700 hover:underline">Details</Link>}>
               <div className="mb-3 flex items-baseline gap-2">
                 <span className="text-xl font-semibold">{formatLakh(ageing.reduce((a, b) => a + b.v, 0))}</span>
@@ -424,8 +431,26 @@ export default function DashboardPage() {
               </Button>
             </Card>
           ) : (
-            <Card title="Today's receipts and issues">
-              <p className="text-sm text-ink-2">3 GRNs, 14 material issues, 2 transfers posted today.</p>
+            <Card title="Plant summary · Shift A" bodyClassName="p-0">
+              <ul>
+                {[
+                  ["Attendance", "46 / 52 present", "/hr/attendance"],
+                  ["Overtime booked", "18 hrs", "/hr/attendance"],
+                  ["GRNs posted", "3 receipts", "/purchase/receipts"],
+                  ["Material issued", "14 issues", "/inventory/movements"],
+                  ["Job-work out", "6 open challans", "/jobwork/challans"],
+                ].filter(([, , href]) => {
+                  const k = href.split("/")[1];
+                  return role.modules.includes(k);
+                }).map(([k, v, href]) => (
+                  <li key={k}>
+                    <Link href={href} className="flex items-center justify-between border-b border-line px-4 py-2.5 text-sm last:border-0 hover:bg-surface-2">
+                      <span className="text-ink-2">{k}</span>
+                      <span className="tabular font-medium">{v}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
             </Card>
           )}
 
