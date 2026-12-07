@@ -6,13 +6,14 @@ import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { HealthBadge, StageBadge, stageLabel, TenantAvatar, TenantStatusBadge } from "@/components/platform/p1-common";
 import { Badge } from "@/components/ui/badge";
-import { mrrOf, onboardingProgress, PLANS, PLATFORM_USER, STAGES, type Tenant, TEMPLATES, usePlatform } from "@/lib/store/platform";
+import { mrrOf, onboardingProgress, PLATFORM_USER, STAGES, type Tenant, TEMPLATES, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDate, formatINR0, formatLakh, TODAY } from "@/lib/utils";
 
 export default function TenantsPage() {
   const tenants = usePlatform((s) => s.tenants);
+  const plans = usePlatform((s) => s.plans);
+  const resendInviteAction = usePlatform((s) => s.resendInvite);
   const updateTenant = usePlatform((s) => s.updateTenant);
-  const log = usePlatform((s) => s.log);
 
   const inOnboarding = (t: Tenant) => t.stage !== "live" && t.stage !== "churned";
 
@@ -34,12 +35,12 @@ export default function TenantsPage() {
       key: "plan", header: "Plan", value: (t) => t.plan,
       cell: (t) => (
         <span>
-          <span className="font-medium">{PLANS[t.plan].name}</span>
+          <span className="font-medium">{plans[t.plan].name}</span>
           <span className="block text-xs text-ink-3">{t.cycle === "annual" ? "Annual" : "Monthly"}</span>
         </span>
       ),
     },
-    { key: "mrr", header: "MRR", align: "right", value: (t) => mrrOf(t), cell: (t) => formatINR0(mrrOf(t)), total: (rows) => formatLakh(rows.reduce((a, t) => a + mrrOf(t), 0)) },
+    { key: "mrr", header: "MRR", align: "right", value: (t) => mrrOf(t, plans), cell: (t) => formatINR0(mrrOf(t, plans)), total: (rows) => formatLakh(rows.reduce((a, t) => a + mrrOf(t, plans), 0)) },
     {
       key: "stage", header: "Onboarding", value: (t) => STAGES.findIndex((s) => s.key === t.stage),
       cell: (t) => (
@@ -69,12 +70,12 @@ export default function TenantsPage() {
         );
       },
     },
-    { key: "users", header: "Users", align: "right", value: (t) => t.usage.users, cell: (t) => `${t.usage.users}/${PLANS[t.plan].limits.users}` },
+    { key: "users", header: "Users", align: "right", value: (t) => t.usage.users, cell: (t) => `${t.usage.users}/${plans[t.plan].limits.users}` },
     { key: "health", header: "Health", value: (t) => t.health, cell: (t) => <HealthBadge health={t.health} /> },
     { key: "status", header: "Status", value: (t) => t.status, cell: (t) => <TenantStatusBadge status={t.status} /> },
   ];
 
-  const mrr = tenants.reduce((a, t) => a + mrrOf(t), 0);
+  const mrr = tenants.reduce((a, t) => a + mrrOf(t, plans), 0);
 
   return (
     <ListPage
@@ -108,7 +109,7 @@ export default function TenantsPage() {
         { key: "invite", label: "Invite pending", group: "health", test: (t) => t.inviteStatus === "pending" },
       ]}
       groups={[
-        { key: "plan", label: "Plan", by: (t) => PLANS[t.plan].name },
+        { key: "plan", label: "Plan", by: (t) => plans[t.plan].name },
         { key: "stage", label: "Onboarding stage", by: (t) => stageLabel(t.stage) },
         { key: "template", label: "Industry template", by: (t) => TEMPLATES[t.template].label },
         { key: "manager", label: "Onboarding manager", by: (t) => t.onboardingManager },
@@ -122,7 +123,7 @@ export default function TenantsPage() {
               <TenantAvatar t={t} />
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{t.shortName}</div>
-                <div className="text-xs text-ink-3">{PLANS[t.plan].name} · {t.city}</div>
+                <div className="text-xs text-ink-3">{plans[t.plan].name} · {t.city}</div>
               </div>
             </div>
             <div className="flex items-center justify-between text-xs text-ink-3">
@@ -142,8 +143,8 @@ export default function TenantsPage() {
           icon: <MailWarning className="size-3.5" />,
           run: (rows) => {
             const pending = rows.filter((t) => t.inviteStatus === "pending");
-            pending.forEach((t) => log(PLATFORM_USER.name, "tenant.invite.resent", `Owner invite re-sent to ${t.owner.email}`, t.id));
-            toast.success(pending.length ? `Invite re-sent to ${pending.length} owner(s)` : "No pending invites in selection");
+            pending.forEach((t) => resendInviteAction(t.id, PLATFORM_USER.name));
+            toast.success(pending.length ? `Activation links prepared for ${pending.length} owner(s)` : "No pending invites in selection", { description: "Demo only — no email or WhatsApp was sent." });
           },
         },
         {
@@ -152,7 +153,7 @@ export default function TenantsPage() {
           icon: <PauseCircle className="size-3.5" />,
           run: (rows) => {
             rows.forEach((t) => updateTenant(t.id, { status: "suspended" }, PLATFORM_USER.name, "tenant.suspend", `Suspended ${t.shortName}`));
-            toast(`${rows.length} tenant(s) suspended`, { description: "Users see a read-only banner; data is retained" });
+            toast(`${rows.length} demo tenant status(es) updated`, { description: "No real workspace access or data was changed." });
           },
         },
       ]}

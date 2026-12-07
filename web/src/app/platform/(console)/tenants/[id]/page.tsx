@@ -14,6 +14,7 @@ import {
   LogIn,
   Mail,
   MoreHorizontal,
+  Pencil,
   PauseCircle,
   PlayCircle,
   ShieldCheck,
@@ -25,6 +26,7 @@ import { toast } from "sonner";
 import { Card, EmptyState, Notebook } from "@/components/erp/form-view";
 import { PlatformPage } from "@/components/platform/platform-shell";
 import { HealthBadge, Meter, StageBadge, TenantAvatar, TenantStatusBadge } from "@/components/platform/p1-common";
+import { downloadCsv } from "@/components/platform/p2-ui";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
@@ -35,9 +37,11 @@ import {
   mrrOf,
   onboardingProgress,
   type PlanKey,
-  PLANS,
+  type Tenant,
   planPrice,
   PLATFORM_USER,
+  type CompanyContact,
+  type TenantAddress,
   STAGES,
   type SubscriptionInvoice,
   type SupportGrant,
@@ -58,18 +62,20 @@ export default function TenantDetailPage() {
   const allGrants = usePlatform((s) => s.grants);
   const allSessions = usePlatform((s) => s.sessions);
   const allAudit = usePlatform((s) => s.audit);
+  const plans = usePlatform((s) => s.plans);
   const updateTenant = usePlatform((s) => s.updateTenant);
+  const resendInviteAction = usePlatform((s) => s.resendInvite);
   const setStage = usePlatform((s) => s.setStage);
   const toggleChecklist = usePlatform((s) => s.toggleChecklist);
   const setOverride = usePlatform((s) => s.setOverride);
   const requestGrant = usePlatform((s) => s.requestGrant);
   const startImpersonation = usePlatform((s) => s.startImpersonation);
-  const log = usePlatform((s) => s.log);
 
   const [planOpen, setPlanOpen] = React.useState(false);
   const [suspendOpen, setSuspendOpen] = React.useState(false);
   const [offboardOpen, setOffboardOpen] = React.useState(false);
   const [grantOpen, setGrantOpen] = React.useState(false);
+  const [editOpen, setEditOpen] = React.useState(false);
 
   if (!t) {
     return (
@@ -84,17 +90,27 @@ export default function TenantDetailPage() {
   const sessions = allSessions.filter((s) => s.tenantId === t.id);
   const audit = allAudit.filter((a) => a.tenantId === t.id);
   const progress = onboardingProgress(t);
-  const limits = PLANS[t.plan].limits;
+  const limits = plans[t.plan].limits;
   const suspended = t.status === "suspended";
 
   const resendInvite = () => {
-    log(PLATFORM_USER.name, "tenant.invite.resent", `Owner invite re-sent to ${t.owner.email}`, t.id);
-    toast.success("Invite re-sent", { description: `${t.owner.email} · also on WhatsApp ${t.owner.phone}` });
+    resendInviteAction(t.id, PLATFORM_USER.name);
+    toast.success("Activation link prepared again", { description: "Demo only — no email or WhatsApp was sent." });
+  };
+
+  const exportDemoRecord = () => {
+    downloadCsv(`${t.code.toLowerCase()}-demo-tenant.csv`, ["Field", "Value"], [
+      ["Legal name", t.name], ["Short name", t.shortName], ["GSTIN", t.gstin], ["City", t.city], ["State", t.state],
+      ["Address line 1", t.address?.line1 ?? ""], ["Address line 2", t.address?.line2 ?? ""], ["PIN code", t.address?.postalCode ?? ""],
+      ["Company contact", t.companyContact?.name ?? ""], ["Company email", t.companyContact?.email ?? ""], ["Company phone", t.companyContact?.phone ?? ""],
+      ["Primary admin", t.owner.name], ["Primary admin email", t.owner.email], ["Plan", plans[t.plan].name], ["Template", TEMPLATES[t.template].label],
+    ]);
+    toast.success("Demo tenant summary downloaded", { description: "This CSV contains the platform record only." });
   };
 
   const openSession = (g: SupportGrant) => {
     startImpersonation(g.id, PLATFORM_USER.name);
-    toast(`Support session started in ${t.shortName}`, { description: `${g.scope === "read_only" ? "Read-only" : "Configure"} access until ${formatDateTime(g.until)} · every action is audited` });
+    toast(`Demo support session started in ${t.shortName}`, { description: `${g.scope === "read_only" ? "Read-only" : "Configure"} mode until ${formatDateTime(g.until)} · no backend access controls are enforced` });
     router.push("/dashboard");
   };
 
@@ -117,8 +133,9 @@ export default function TenantDetailPage() {
           <TenantStatusBadge status={t.status} />
           <StageBadge stage={t.stage} />
           <HealthBadge health={t.health} />
-          {t.inviteStatus === "pending" && (
-            <Button onClick={resendInvite}><Mail /> Resend invite</Button>
+          <Button onClick={() => setEditOpen(true)}><Pencil /> Edit details</Button>
+          {t.inviteStatus !== "accepted" && (
+            <Button onClick={resendInvite}><Mail /> Prepare activation link</Button>
           )}
           <Button onClick={() => setPlanOpen(true)}><Sparkles /> Change plan</Button>
           <Menu>
@@ -127,7 +144,7 @@ export default function TenantDetailPage() {
             </MenuTrigger>
             <MenuContent>
               <MenuItem icon={<LifeBuoy />} onSelect={() => setGrantOpen(true)}>Request support access</MenuItem>
-              <MenuItem icon={<Download />} onSelect={() => toast.success("Full export queued", { description: "CSV + Tally XML; link emailed to the owner" })}>Export tenant data</MenuItem>
+              <MenuItem icon={<Download />} onSelect={exportDemoRecord}>Download demo tenant summary</MenuItem>
               <MenuSeparator />
               {suspended ? (
                 <MenuItem icon={<PlayCircle />} onSelect={() => setSuspendOpen(true)}>Reactivate</MenuItem>
@@ -142,17 +159,17 @@ export default function TenantDetailPage() {
     >
       {suspended && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-warning/20 bg-warning-bg px-4 py-2.5 text-sm text-ink">
-          <PauseCircle className="size-4 text-warning" /> Suspended — users can sign in read-only; shop-floor terminals and integrations are paused.
+          <PauseCircle className="size-4 text-warning" /> Demo status is suspended. This changes the platform record only; it does not affect a real workspace.
         </div>
       )}
       {t.status === "offboarding" && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-danger/20 bg-danger-bg px-4 py-2.5 text-sm text-ink">
-          <UserX className="size-4 text-danger" /> Offboarding — final export delivered to the owner; data is deleted 30 days after the export is confirmed.
+          <UserX className="size-4 text-danger" /> Demo offboarding status. No export, billing change, email, or data deletion is performed.
         </div>
       )}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Summary label="MRR" value={formatINR0(mrrOf(t))} hint={`${PLANS[t.plan].name} · ${t.cycle}`} />
+        <Summary label="MRR" value={formatINR0(mrrOf(t, plans))} hint={`${plans[t.plan].name} · ${t.cycle}`} />
         <Summary label="Onboarding" value={`${progress}%`} hint={t.wentLiveOn ? `Live since ${formatDate(t.wentLiveOn)}` : `Target ${formatDate(t.goLiveTarget)}`} />
         <Summary label="Office users" value={`${t.usage.users} / ${limits.users}`} hint={`${t.usage.terminals} terminals`} />
         <Summary label="Invoices this month" value={String(t.usage.invoicesMtd)} hint={`${t.usage.productionEventsMtd.toLocaleString("en-IN")} production events`} />
@@ -171,10 +188,13 @@ export default function TenantDetailPage() {
                       <dl className="grid gap-x-8 gap-y-2.5 text-sm sm:grid-cols-2">
                         <Info k="Legal name" v={t.name} />
                         <Info k="GSTIN" v={<span className="font-mono">{t.gstin}</span>} />
-                        <Info k="Location" v={`${t.city}, ${t.state}`} />
+                        <Info k="Location" v={`${t.city}, ${t.state}${t.address?.postalCode ? ` ${t.address.postalCode}` : ""}`} />
+                        <Info k="Registered address" v={t.address ? [t.address.line1, t.address.line2].filter(Boolean).join(", ") || "—" : "Not provided"} />
+                        <Info k="Company contact" v={t.companyContact ? `${t.companyContact.name} · ${t.companyContact.email} · ${t.companyContact.phone}` : "Not provided"} />
                         <Info k="Turnover band" v={t.turnoverBand} />
                         <Info k="Industry template" v={TEMPLATES[t.template].label} />
-                        <Info k="Region" v={`${t.region} (Mumbai)`} />
+                        <Info k="Training sandbox request" v={t.sandboxRequested ? "Requested (demo flag)" : "Not requested"} />
+                        <Info k="Demo region setting" v={`${t.region} · Mumbai default`} />
                         <Info k="Signed on" v={formatDate(t.signedOn)} />
                         <Info k="Onboarding fee" v={t.onboardingFee ? formatINR0(t.onboardingFee) : "Waived"} />
                       </dl>
@@ -182,6 +202,8 @@ export default function TenantDetailPage() {
                     <Card title="People">
                       <dl className="grid gap-x-8 gap-y-2.5 text-sm sm:grid-cols-2">
                         <Info k="Owner" v={t.owner.name} />
+                        <Info k="Primary admin role" v={t.primaryAdmin?.role ?? "Owner / Admin"} />
+                        <Info k="Admin membership" v={t.primaryAdmin?.status === "active" ? "Active" : t.primaryAdmin ? "Invite pending" : "Legacy demo record"} />
                         <Info k="Owner invite" v={<Badge tone={t.inviteStatus === "accepted" ? "success" : t.inviteStatus === "pending" ? "warning" : "danger"}>{t.inviteStatus === "accepted" ? "Accepted" : t.inviteStatus === "pending" ? "Pending" : "Expired"}</Badge>} />
                         <Info k="Email" v={t.owner.email} />
                         <Info k="Mobile" v={t.owner.phone} />
@@ -202,7 +224,7 @@ export default function TenantDetailPage() {
                     <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-surface-3">
                       <div className="h-full rounded-full bg-primary-600 transition-[width]" style={{ width: `${progress}%` }} />
                     </div>
-                    <Field label="Stage" layout="vertical" htmlFor="stg" className="mb-3">
+                    <Field label="Stage (demo status)" layout="vertical" htmlFor="stg" className="mb-3">
                       <Select id="stg" value={t.stage} onChange={(e) => { setStage(t.id, e.target.value as TenantStage, PLATFORM_USER.name); toast.success("Stage updated"); }}>
                         {STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                         <option value="churned">Churned</option>
@@ -212,7 +234,7 @@ export default function TenantDetailPage() {
                       {t.checklist.map((c) => (
                         <li key={c.key}>
                           <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 hover:bg-surface-2">
-                            <Checkbox className="mt-0.5" checked={c.done} onChange={() => toggleChecklist(t.id, c.key)} />
+                            <Checkbox className="mt-0.5" checked={c.done} onChange={() => { toggleChecklist(t.id, c.key); toast.success("Checklist updated in demo store"); }} />
                             <span className={cn("text-sm", c.done ? "text-ink-3 line-through" : "text-ink")}>{c.label}</span>
                           </label>
                         </li>
@@ -233,16 +255,16 @@ export default function TenantDetailPage() {
                         <thead>
                           <tr className="bg-surface-2 text-left text-xs text-ink-3">
                             <th className="h-9 px-3 font-semibold">Feature</th>
-                            <th className="h-9 px-3 font-semibold">{PLANS[t.plan].name} plan</th>
+                            <th className="h-9 px-3 font-semibold">{plans[t.plan].name} plan</th>
                             <th className="h-9 px-3 font-semibold">Override</th>
                             <th className="h-9 px-3 text-right font-semibold">Effective</th>
                           </tr>
                         </thead>
                         <tbody>
                           {FEATURES.map((f) => {
-                            const inPlan = PLANS[t.plan].features.includes(f.key);
+                            const inPlan = plans[t.plan].features.includes(f.key);
                             const ov = f.key in t.overrides ? t.overrides[f.key] : null;
-                            const on = featureOn(t, f.key);
+                            const on = featureOn(t, f.key, plans);
                             return (
                               <tr key={f.key} className="border-t border-line">
                                 <td className="px-3 py-2.5">
@@ -309,6 +331,7 @@ export default function TenantDetailPage() {
                           <th className="h-9 px-3 font-semibold">Name</th>
                           <th className="h-9 px-3 font-semibold">Role</th>
                           <th className="h-9 px-3 font-semibold">2FA</th>
+                          <th className="h-9 px-3 font-semibold">Membership</th>
                           <th className="h-9 px-3 font-semibold">Last active</th>
                         </tr>
                       </thead>
@@ -320,6 +343,7 @@ export default function TenantDetailPage() {
                               <div className="text-xs text-ink-3">{u.email}</div>
                             </td>
                             <td className="px-3 py-2.5">{u.role}</td>
+                            <td className="px-3 py-2.5"><Badge tone={(u.status ?? (t.inviteStatus === "accepted" ? "active" : "invited")) === "active" ? "success" : u.status === "disabled" ? "neutral" : "warning"}>{(u.status ?? (t.inviteStatus === "accepted" ? "active" : "invited")) === "active" ? "Active" : u.status === "disabled" ? "Disabled" : "Invite pending"}</Badge></td>
                             <td className="px-3 py-2.5">
                               {u.twoFactor ? (
                                 <span className="inline-flex items-center gap-1 text-success"><ShieldCheck className="size-4" /> On</span>
@@ -327,13 +351,13 @@ export default function TenantDetailPage() {
                                 <span className="inline-flex items-center gap-1 text-warning"><ShieldOff className="size-4" /> Off</span>
                               )}
                             </td>
-                            <td className="px-3 py-2.5 text-ink-2">{formatDateTime(u.lastActive)}</td>
+                            <td className="px-3 py-2.5 text-ink-2">{u.lastActive ? formatDateTime(u.lastActive) : "Never signed in"}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                     <p className="border-t border-line bg-surface-2 px-3 py-2 text-xs text-ink-3">
-                      Users are managed by the tenant owner. Platform staff see names and roles only — no business data.
+                      Demo membership summary. The invite screen never stores passwords; there is no real authentication service.
                     </p>
                   </div>
                 ),
@@ -391,7 +415,7 @@ export default function TenantDetailPage() {
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-4 py-3">
                     <p className="flex items-center gap-2 text-sm text-ink-2">
-                      <ShieldCheck className="size-4 text-success" /> Support can enter a tenant only with a time-boxed grant approved by the tenant owner (G17).
+                      <ShieldCheck className="size-4 text-success" /> Demo consent state only. The frontend does not enforce real tenant-access boundaries.
                     </p>
                     <Button size="sm" onClick={() => setGrantOpen(true)}><LifeBuoy /> Request access</Button>
                   </div>
@@ -473,10 +497,23 @@ export default function TenantDetailPage() {
         current={t.plan}
         cycle={t.cycle}
         usersUsed={t.usage.users}
+        plans={plans}
+        planPriceFor={(key, cycle) => planPrice(key, cycle, plans)}
         onConfirm={(plan, cycle) => {
-          updateTenant(t.id, { plan, cycle }, PLATFORM_USER.name, "tenant.plan", `Changed plan to ${PLANS[plan].name} (${cycle})`);
-          toast.success(`Plan changed to ${PLANS[plan].name}`, { description: "Entitlements applied immediately; proration on next invoice" });
+          updateTenant(t.id, { plan, cycle }, PLATFORM_USER.name, "tenant.plan", `Changed plan to ${plans[plan].name} (${cycle})`);
+          toast.success(`Plan changed to ${plans[plan].name}`, { description: "Demo entitlements and summaries updated; no invoice was generated." });
           setPlanOpen(false);
+        }}
+      />
+
+      <EditTenantDetailsDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        tenant={t}
+        onSave={(patch) => {
+          updateTenant(t.id, patch, PLATFORM_USER.name, "tenant.details", `Updated company and primary-admin details for ${t.shortName}`);
+          toast.success("Tenant details saved");
+          setEditOpen(false);
         }}
       />
 
@@ -484,7 +521,7 @@ export default function TenantDetailPage() {
         open={suspendOpen}
         onOpenChange={setSuspendOpen}
         title={suspended ? `Reactivate ${t.shortName}?` : `Suspend ${t.shortName}?`}
-        description={suspended ? "Users regain full access and terminals resume syncing." : "Users keep read-only access. Terminals, integrations and posting stop until reactivated."}
+        description={suspended ? "Update the demo status back to active." : "Update the demo status to suspended. No real tenant access is affected."}
         size="sm"
         footer={
           <>
@@ -502,7 +539,7 @@ export default function TenantDetailPage() {
           </>
         }
       >
-        <p className="text-sm text-ink-2">The owner is notified by email and WhatsApp. This action is recorded in the platform audit log.</p>
+        <p className="text-sm text-ink-2">This only updates the persisted demo status and audit log. No email, workspace lock, or terminal action is performed.</p>
       </Dialog>
 
       <OffboardDialog
@@ -511,7 +548,7 @@ export default function TenantDetailPage() {
         name={t.shortName}
         onConfirm={() => {
           updateTenant(t.id, { status: "offboarding" }, PLATFORM_USER.name, "tenant.offboard", `Started offboarding ${t.shortName}`);
-          toast("Offboarding started", { description: "Full export generated for the owner; deletion scheduled 30 days after confirmation" });
+          toast("Demo offboarding status saved", { description: "No export or data deletion is performed." });
           setOffboardOpen(false);
         }}
       />
@@ -524,7 +561,7 @@ export default function TenantDetailPage() {
           const from = new Date(`${TODAY}T14:15:00`);
           const until = new Date(from.getTime() + hours * 3600e3);
           requestGrant({ tenantId: t.id, scope, reason, from: from.toISOString().slice(0, 19), until: until.toISOString().slice(0, 19), requestedBy: PLATFORM_USER.name });
-          toast.success("Access requested", { description: `${t.owner.name} gets an in-app and WhatsApp prompt to approve` });
+          toast.success("Support request saved", { description: "Demo only — the tenant owner is not notified automatically." });
           setGrantOpen(false);
         }}
       />
@@ -533,6 +570,138 @@ export default function TenantDetailPage() {
 }
 
 /* ---------------- Pieces ---------------- */
+
+function EditTenantDetailsDialog({
+  open,
+  onOpenChange,
+  tenant,
+  onSave,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  tenant: Tenant;
+  onSave: (patch: Partial<Tenant>) => void;
+}) {
+  const [name, setName] = React.useState(tenant.name);
+  const [shortName, setShortName] = React.useState(tenant.shortName);
+  const [city, setCity] = React.useState(tenant.city);
+  const [state, setState] = React.useState(tenant.state);
+  const [address, setAddress] = React.useState<TenantAddress>(tenant.address ?? { line1: "", line2: "", postalCode: "" });
+  const [contact, setContact] = React.useState<CompanyContact>(tenant.companyContact ?? { name: "", email: "", phone: "" });
+  const [owner, setOwner] = React.useState(tenant.owner);
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+
+  const reset = () => {
+    setName(tenant.name);
+    setShortName(tenant.shortName);
+    setCity(tenant.city);
+    setState(tenant.state);
+    setAddress(tenant.address ?? { line1: "", line2: "", postalCode: "" });
+    setContact(tenant.companyContact ?? { name: "", email: "", phone: "" });
+    setOwner(tenant.owner);
+    setErrors({});
+  };
+
+  const save = () => {
+    const nextErrors: Record<string, string> = {};
+    if (!name.trim()) nextErrors.name = "Required";
+    if (!shortName.trim()) nextErrors.shortName = "Required";
+    if (!city.trim()) nextErrors.city = "Required";
+    if (!address.line1.trim()) nextErrors.address = "Registered address is required";
+    if (address.postalCode && !/^\d{6}$/.test(address.postalCode)) nextErrors.postalCode = "PIN code must contain 6 digits";
+    if (contact.email && !/^\S+@\S+\.\S+$/.test(contact.email)) nextErrors.contactEmail = "Enter a valid email";
+    if (!owner.name.trim()) nextErrors.ownerName = "Required";
+    if (!owner.email.trim()) nextErrors.ownerEmail = "Required";
+    if (owner.email && !/^\S+@\S+\.\S+$/.test(owner.email)) nextErrors.ownerEmail = "Enter a valid email";
+    if (!owner.phone.trim()) nextErrors.ownerPhone = "Required";
+    if (owner.phone && !/^\+?[\d\s()-]{10,15}$/.test(owner.phone)) nextErrors.ownerPhone = "Enter a valid phone number";
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+
+    const nextOwner = { name: owner.name.trim(), email: owner.email.trim(), phone: owner.phone.trim() };
+    const admin = {
+      name: nextOwner.name,
+      email: nextOwner.email,
+      phone: nextOwner.phone,
+      role: tenant.primaryAdmin?.role ?? "Owner / Admin",
+      status: tenant.inviteStatus === "accepted" ? "active" as const : "invited" as const,
+      lastActive: tenant.lastActive,
+      twoFactor: tenant.primaryAdmin?.twoFactor ?? false,
+      invitedAt: tenant.primaryAdmin?.invitedAt ?? tenant.signedOn,
+    };
+    const ownerIndex = tenant.users.findIndex((user) => user.email === tenant.owner.email || user.role === "Owner / Admin");
+    const users = ownerIndex < 0
+      ? [...tenant.users, { ...admin }]
+      : tenant.users.map((user, index) => index === ownerIndex ? { ...user, ...admin } : user);
+    onSave({
+      name: name.trim(),
+      shortName: shortName.trim(),
+      city: city.trim(),
+      state: state.trim(),
+      address: { ...address },
+      companyContact: { ...contact },
+      owner: nextOwner,
+      primaryAdmin: admin,
+      users,
+    });
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => { if (next) reset(); onOpenChange(next); }}
+      title="Edit tenant details"
+      description="Changes are saved to this browser's demo platform store."
+      size="lg"
+      footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" onClick={save}>Save details</Button></>}
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Legal company name" required layout="vertical" error={errors.name} htmlFor="edit-legal-name">
+          <Input id="edit-legal-name" value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Display name" required layout="vertical" error={errors.shortName} htmlFor="edit-short-name">
+          <Input id="edit-short-name" value={shortName} onChange={(e) => setShortName(e.target.value)} />
+        </Field>
+        <Field label="City" required layout="vertical" error={errors.city} htmlFor="edit-city">
+          <Input id="edit-city" value={city} onChange={(e) => setCity(e.target.value)} />
+        </Field>
+        <Field label="State" required layout="vertical" htmlFor="edit-state">
+          <Input id="edit-state" value={state} onChange={(e) => setState(e.target.value)} />
+        </Field>
+        <Field label="Registered address" required layout="vertical" error={errors.address} className="sm:col-span-2" htmlFor="edit-address">
+          <Input id="edit-address" value={address.line1} onChange={(e) => setAddress((x) => ({ ...x, line1: e.target.value }))} />
+        </Field>
+        <Field label="Address line 2" layout="vertical" htmlFor="edit-address-2">
+          <Input id="edit-address-2" value={address.line2} onChange={(e) => setAddress((x) => ({ ...x, line2: e.target.value }))} />
+        </Field>
+        <Field label="PIN code" layout="vertical" error={errors.postalCode} htmlFor="edit-pin">
+          <Input id="edit-pin" inputMode="numeric" maxLength={6} value={address.postalCode} onChange={(e) => setAddress((x) => ({ ...x, postalCode: e.target.value.replace(/\D/g, "") }))} />
+        </Field>
+        <Field label="Company contact name" layout="vertical" htmlFor="edit-contact-name">
+          <Input id="edit-contact-name" value={contact.name} onChange={(e) => setContact((x) => ({ ...x, name: e.target.value }))} />
+        </Field>
+        <Field label="Company contact phone" layout="vertical" htmlFor="edit-contact-phone">
+          <Input id="edit-contact-phone" value={contact.phone} onChange={(e) => setContact((x) => ({ ...x, phone: e.target.value }))} />
+        </Field>
+        <Field label="Company contact email" layout="vertical" error={errors.contactEmail} className="sm:col-span-2" htmlFor="edit-contact-email">
+          <Input id="edit-contact-email" type="email" value={contact.email} onChange={(e) => setContact((x) => ({ ...x, email: e.target.value }))} />
+        </Field>
+        <div className="sm:col-span-2">
+          <h3 className="mb-2 border-t border-line pt-3 text-sm font-semibold">Primary admin / owner</h3>
+        </div>
+        <Field label="Admin name" required layout="vertical" error={errors.ownerName} htmlFor="edit-owner-name">
+          <Input id="edit-owner-name" value={owner.name} onChange={(e) => setOwner((x) => ({ ...x, name: e.target.value }))} />
+        </Field>
+        <Field label="Admin phone" required layout="vertical" error={errors.ownerPhone} htmlFor="edit-owner-phone">
+          <Input id="edit-owner-phone" value={owner.phone} onChange={(e) => setOwner((x) => ({ ...x, phone: e.target.value }))} />
+        </Field>
+        <Field label="Admin sign-in email" required layout="vertical" error={errors.ownerEmail} className="sm:col-span-2" htmlFor="edit-owner-email">
+          <Input id="edit-owner-email" type="email" value={owner.email} onChange={(e) => setOwner((x) => ({ ...x, email: e.target.value }))} />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
 
 function Summary({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -568,6 +737,8 @@ function ChangePlanDialog({
   current,
   cycle,
   usersUsed,
+  plans,
+  planPriceFor,
   onConfirm,
 }: {
   open: boolean;
@@ -575,17 +746,19 @@ function ChangePlanDialog({
   current: PlanKey;
   cycle: "monthly" | "annual";
   usersUsed: number;
+  plans: Record<PlanKey, import("@/lib/store/platform").PlanDef>;
+  planPriceFor: (plan: PlanKey, cycle: "monthly" | "annual") => number;
   onConfirm: (p: PlanKey, c: "monthly" | "annual") => void;
 }) {
   const [plan, setPlan] = React.useState<PlanKey>(current);
   const [cyc, setCyc] = React.useState(cycle);
-  const over = usersUsed > PLANS[plan].limits.users;
+  const over = usersUsed > plans[plan].limits.users;
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => { onOpenChange(o); if (o) { setPlan(current); setCyc(cycle); } }}
       title="Change plan"
-      description="Entitlements switch immediately. The difference is prorated on the next subscription invoice."
+      description="This updates demo plan pricing and entitlements immediately. No invoice or billing service is triggered."
       size="lg"
       footer={
         <>
@@ -604,7 +777,7 @@ function ChangePlanDialog({
         </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        {(Object.keys(PLANS) as PlanKey[]).map((k) => (
+        {(Object.keys(plans) as PlanKey[]).map((k) => (
           <button
             key={k}
             onClick={() => setPlan(k)}
@@ -612,17 +785,17 @@ function ChangePlanDialog({
             className={cn("rounded-xl border p-3 text-left", plan === k ? "border-primary-500 ring-3 ring-primary-500/15" : "border-line hover:border-line-strong")}
           >
             <div className="flex items-center justify-between">
-              <span className="font-semibold">{PLANS[k].name}</span>
+              <span className="font-semibold">{plans[k].name}</span>
               {k === current && <Badge tone="brand" dot={false}>Current</Badge>}
             </div>
-            <div className="tabular mt-1 text-lg font-semibold">{formatINR0(planPrice(k, cyc))}<span className="text-xs font-normal text-ink-3"> /mo</span></div>
-            <div className="mt-1 text-xs text-ink-3">{PLANS[k].limits.users} users · {PLANS[k].limits.terminals} terminals</div>
+            <div className="tabular mt-1 text-lg font-semibold">{formatINR0(planPriceFor(k, cyc))}<span className="text-xs font-normal text-ink-3"> /mo</span></div>
+            <div className="mt-1 text-xs text-ink-3">{plans[k].limits.users} users · {plans[k].limits.terminals} terminals</div>
           </button>
         ))}
       </div>
       {over && (
         <p className="mt-3 rounded-md bg-danger-bg px-3 py-2 text-sm text-danger">
-          The tenant has {usersUsed} office users; {PLANS[plan].name} allows {PLANS[plan].limits.users}. Ask the owner to deactivate users first.
+          This demo tenant has {usersUsed} office users; {plans[plan].name} allows {plans[plan].limits.users}. Choose a plan that supports its current usage.
         </p>
       )}
     </Dialog>
@@ -636,7 +809,7 @@ function OffboardDialog({ open, onOpenChange, name, onConfirm }: { open: boolean
       open={open}
       onOpenChange={(o) => { onOpenChange(o); if (!o) setTyped(""); }}
       title="Start offboarding"
-      description="Generates a full export (CSV, Excel, Tally XML) for the owner, stops billing and schedules deletion 30 days after the export is confirmed (G16)."
+      description="This only changes the demo tenant status. It does not generate an export, stop real billing, or delete data."
       size="sm"
       footer={
         <>
@@ -672,7 +845,7 @@ function RequestGrantDialog({
       open={open}
       onOpenChange={(o) => { onOpenChange(o); if (!o) { setReason(""); setErr(""); } }}
       title="Request support access"
-      description={`${owner} must approve before anyone from the platform can open the tenant.`}
+      description={`A demo support request for ${owner} is recorded locally. No approval notification is sent.`}
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>

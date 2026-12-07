@@ -31,7 +31,7 @@ import { Button } from "@/components/ui/button";
 import { company } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useApprovals } from "@/lib/store/approvals";
-import { onboardingProgress, PLANS, planPrice, usePlatform } from "@/lib/store/platform";
+import { onboardingProgress, planPrice, usePlatform } from "@/lib/store/platform";
 import { useSettings } from "@/lib/store/settings";
 import { cn, formatDate, formatINR0 } from "@/lib/utils";
 
@@ -72,6 +72,7 @@ const STAFF_CONTACT: Record<string, { email: string; phone: string }> = {
 export default function AdminHomePage() {
   const role = useRole();
   const tenant = usePlatform((s) => s.tenants.find((t) => t.id === company.tenantId));
+  const plans = usePlatform((s) => s.plans);
   const allGrants = usePlatform((s) => s.grants);
   const toggleChecklist = usePlatform((s) => s.toggleChecklist);
   const users = useSettings((s) => s.users);
@@ -97,7 +98,7 @@ export default function AdminHomePage() {
 
   const grants = allGrants.filter((g) => g.tenantId === company.tenantId);
   const approvals = requests.filter((r) => r.status === "pending");
-  const plan = PLANS[tenant.plan];
+  const plan = plans[tenant.plan];
   const pct = onboardingProgress(tenant);
   const activeUsers = users.filter((u) => u.status !== "disabled");
   const invited = users.filter((u) => u.status === "invited");
@@ -222,7 +223,7 @@ export default function AdminHomePage() {
         <div className="grid gap-4 lg:grid-cols-3">
           <Section title="Plan" action={<Link href="/settings/billing" className="text-xs font-medium text-primary-700 hover:underline">Manage</Link>}>
             <div className="flex items-baseline gap-1">
-              <span className="tabular text-2xl font-semibold">{formatINR0(planPrice(tenant.plan, tenant.cycle))}</span>
+              <span className="tabular text-2xl font-semibold">{formatINR0(planPrice(tenant.plan, tenant.cycle, plans))}</span>
               <span className="text-sm text-ink-3">/ month + GST</span>
             </div>
             <p className="mt-1 text-sm text-ink-2">{plan.name} · {plan.tagline}</p>

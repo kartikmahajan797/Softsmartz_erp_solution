@@ -101,10 +101,20 @@ export function KpiCard({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-line bg-surface px-4 py-3 shadow-xs">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-ink-3 [&_svg]:size-3.5">
-        {icon}
-        {label}
+    <div className="group min-w-0 rounded-lg border border-line bg-surface px-3.5 py-3 shadow-xs transition-colors hover:border-line-strong">
+      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink-3">
+        {icon && (
+          <span className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-3 text-ink-2 [&_svg]:size-3.5",
+            tone === "success" && "bg-success-bg text-success",
+            tone === "warning" && "bg-warning-bg text-warning",
+            tone === "danger" && "bg-danger-bg text-danger",
+            tone === "info" && "bg-info-bg text-info",
+          )}>
+            {icon}
+          </span>
+        )}
+        <span className="truncate">{label}</span>
       </div>
       <div
         className={cn(

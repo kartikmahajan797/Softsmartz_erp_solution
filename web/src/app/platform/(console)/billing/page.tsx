@@ -11,7 +11,7 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
-import { mrrOf, planPrice, PLANS, PLATFORM_USER, type SubscriptionInvoice, usePlatform } from "@/lib/store/platform";
+import { mrrOf, planPrice, PLATFORM_USER, type SubscriptionInvoice, usePlatform } from "@/lib/store/platform";
 import { daysBetween, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
 const STATUS: Record<SubscriptionInvoice["status"], { tone: Tone; label: string }> = {
@@ -27,6 +27,7 @@ const total = (i: SubscriptionInvoice) => Math.round(i.amount + i.gst);
 export default function PlatformBillingPage() {
   const invoices = usePlatform((s) => s.invoices);
   const tenants = usePlatform((s) => s.tenants);
+  const plans = usePlatform((s) => s.plans);
   const addInvoice = usePlatform((s) => s.addInvoice);
   const setStatus = usePlatform((s) => s.setInvoiceStatus);
   const log = usePlatform((s) => s.log);
@@ -44,7 +45,7 @@ export default function PlatformBillingPage() {
     return (!status || effective(i) === status) && (!s || `${i.number} ${tenantName(i.tenantId)} ${i.description} ${i.period}`.toLowerCase().includes(s));
   });
 
-  const mrr = tenants.reduce((a, t) => a + mrrOf(t), 0);
+  const mrr = tenants.reduce((a, t) => a + mrrOf(t, plans), 0);
   const collected = invoices.filter((i) => i.status === "paid" && i.paidOn && i.paidOn >= "2026-10-01").reduce((a, i) => a + total(i), 0);
   const due = invoices.filter((i) => effective(i) === "due").reduce((a, i) => a + total(i), 0);
   const overdue = invoices.filter((i) => effective(i) === "overdue");
@@ -57,15 +58,15 @@ export default function PlatformBillingPage() {
   const generate = () => {
     if (!toGenerate.length) return toast("October invoices already exist for every billable tenant");
     toGenerate.forEach((t) => {
-      const amount = planPrice(t.plan, t.cycle);
+      const amount = planPrice(t.plan, t.cycle, plans);
       addInvoice({
         tenantId: t.id, date: TODAY, dueDate: "2026-10-15", period: "Oct 2026",
-        description: `${PLANS[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`,
+        description: `${plans[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`,
         amount, gst: Math.round(amount * 0.18 * 100) / 100, status: "draft",
       });
     });
     log(PLATFORM_USER.name, "billing.generate", `Generated ${toGenerate.length} draft invoices for Oct 2026`);
-    toast.success(`${toGenerate.length} draft invoices created`, { description: "Review and send — nothing is emailed until you send" });
+    toast.success(`${toGenerate.length} demo invoice drafts created`, { description: "Saved locally; this console does not email invoices." });
   };
 
   const act = (i: SubscriptionInvoice, next: SubscriptionInvoice["status"], msg: string) => {
@@ -126,19 +127,22 @@ export default function PlatformBillingPage() {
               <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${i.number}`}><MoreHorizontal /></Button>
             </MenuTrigger>
             <MenuContent className="w-52">
-              {i.status === "draft" && <MenuItem icon={<FilePlus2 />} onSelect={() => act(i, "due", `${i.number} sent to ${tenantName(i.tenantId)}`)}>Send invoice</MenuItem>}
+              {i.status === "draft" && <MenuItem icon={<FilePlus2 />} onSelect={() => act(i, "due", `${i.number} marked due in demo store`)}>Mark as due (demo)</MenuItem>}
               <MenuItem icon={<CheckCircle2 />} disabled={i.status === "paid" || i.status === "void"} onSelect={() => act(i, "paid", `${i.number} marked paid`)}>Mark paid</MenuItem>
               <MenuItem
                 icon={<BellRing />}
                 disabled={!["due", "overdue"].includes(effective(i))}
                 onSelect={() => {
                   log(PLATFORM_USER.name, "billing.reminder", `Payment reminder for ${i.number}`, i.tenantId);
-                  toast.success("Reminder sent", { description: `WhatsApp + email to ${tenants.find((t) => t.id === i.tenantId)?.owner.email}` });
+                  toast.success("Reminder logged in demo activity", { description: "No email or WhatsApp message was sent." });
                 }}
               >
                 Send reminder
               </MenuItem>
-              <MenuItem icon={<Download />} onSelect={() => toast.success(`${i.number}.pdf downloaded`)}>Download PDF</MenuItem>
+              <MenuItem icon={<Download />} onSelect={() => {
+                downloadCsv(`${i.number.replaceAll("/", "-")}-demo.csv`, ["Invoice", "Tenant", "Period", "Description", "Amount", "GST", "Total", "Status"], [[i.number, tenantName(i.tenantId), i.period, i.description, i.amount, i.gst, total(i), effective(i)]]);
+                toast.success("Demo invoice summary downloaded as CSV");
+              }}>Download demo CSV</MenuItem>
               <MenuSeparator />
               <MenuItem icon={<Ban />} danger disabled={i.status === "paid" || i.status === "void"} onSelect={() => act(i, "void", `${i.number} voided`)}>Void</MenuItem>
             </MenuContent>
@@ -158,8 +162,8 @@ export default function PlatformBillingPage() {
           <Button onClick={() => downloadCsv("subscription-invoices.csv", ["Invoice", "Tenant", "Period", "Issued", "Due", "Amount", "GST", "Total", "Status"], rows.map((i) => [i.number, tenantName(i.tenantId), i.period, i.date, i.dueDate, i.amount, i.gst, total(i), effective(i)]))}>
             <Download /> Export
           </Button>
-          <Button onClick={generate}><Sparkles /> Generate October invoices{toGenerate.length ? ` (${toGenerate.length})` : ""}</Button>
-          <Button variant="primary" onClick={() => setOpen(true)}><FilePlus2 /> New invoice</Button>
+          <Button onClick={generate}><Sparkles /> Generate demo invoices{toGenerate.length ? ` (${toGenerate.length})` : ""}</Button>
+          <Button variant="primary" onClick={() => setOpen(true)}><FilePlus2 /> New demo invoice</Button>
         </>
       }
     >
@@ -192,12 +196,12 @@ export default function PlatformBillingPage() {
         <DataTable rows={rows} columns={columns} selectable={false} />
       </div>
 
-      <NewInvoiceDialog open={open} onOpenChange={setOpen} />
+      <NewInvoiceDialog open={open} onOpenChange={setOpen} plans={plans} />
     </PlatformPage>
   );
 }
 
-function NewInvoiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+function NewInvoiceDialog({ open, onOpenChange, plans }: { open: boolean; onOpenChange: (o: boolean) => void; plans: Record<import("@/lib/store/platform").PlanKey, import("@/lib/store/platform").PlanDef> }) {
   const tenants = usePlatform((s) => s.tenants);
   const addInvoice = usePlatform((s) => s.addInvoice);
   const log = usePlatform((s) => s.log);
@@ -218,8 +222,8 @@ function NewInvoiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const prefill = (id: string) => {
     setTenantId(id);
     const t = tenants.find((x) => x.id === id);
-    if (t && !description) setDescription(`${PLANS[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`);
-    if (t && !amount) setAmount(String(planPrice(t.plan, t.cycle)));
+    if (t && !description) setDescription(`${plans[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`);
+    if (t && !amount) setAmount(String(planPrice(t.plan, t.cycle, plans)));
   };
 
   const save = (send: boolean) => {
@@ -233,7 +237,7 @@ function NewInvoiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     addInvoice({ tenantId, date: TODAY, dueDate, period, description: description.trim(), amount: amt, gst, status: send ? "due" : "draft" });
     const t = tenants.find((x) => x.id === tenantId)!;
     log(PLATFORM_USER.name, "billing.create", `${send ? "Sent" : "Drafted"} invoice for ${t.shortName} · ${formatINR(amt + gst)}`, tenantId);
-    toast.success(send ? "Invoice sent" : "Draft saved", { description: send ? `Emailed to ${t.owner.email}` : "Send it when ready" });
+    toast.success(send ? "Invoice marked due in demo store" : "Demo invoice draft saved", { description: send ? "No email or payment request was sent." : "This invoice is saved locally in the demo store." });
     onOpenChange(false);
     reset();
   };
@@ -242,12 +246,12 @@ function NewInvoiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     <Dialog
       open={open}
       onOpenChange={(o) => { onOpenChange(o); if (!o) reset(); }}
-      title="New subscription invoice"
+      title="New demo subscription invoice"
       description="Numbered from the FE/SUB series for FY 2026-27"
       footer={
         <>
           <Button onClick={() => save(false)}>Save draft</Button>
-          <Button variant="primary" onClick={() => save(true)}>Save & send</Button>
+          <Button variant="primary" onClick={() => save(true)}>Save as due</Button>
         </>
       }
     >
@@ -256,7 +260,7 @@ function NewInvoiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
           <Select id="ni-t" value={tenantId} onChange={(e) => prefill(e.target.value)} aria-invalid={!!errors.tenant}>
             <option value="">Select tenant…</option>
             {tenants.map((t) => (
-              <option key={t.id} value={t.id}>{t.shortName} · {PLANS[t.plan].name}</option>
+              <option key={t.id} value={t.id}>{t.shortName} · {plans[t.plan].name}</option>
             ))}
           </Select>
         </Field>

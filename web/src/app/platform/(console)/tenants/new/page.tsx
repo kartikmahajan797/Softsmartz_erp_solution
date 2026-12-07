@@ -29,7 +29,6 @@ import {
   type IndustryTemplate,
   type NewTenantInput,
   type PlanKey,
-  PLANS,
   planPrice,
   PLATFORM_USER,
   type Tenant,
@@ -40,7 +39,8 @@ import { cn, formatDate, formatINR0, TODAY } from "@/lib/utils";
 
 const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
-const PHONE_RE = /^\+?[\d\s-]{10,15}$/;
+const PHONE_RE = /^\+?[\d\s()-]{10,15}$/;
+const POSTAL_RE = /^\d{6}$/;
 
 const STATES: [string, string][] = [
   ["27", "Maharashtra"], ["24", "Gujarat"], ["29", "Karnataka"], ["33", "Tamil Nadu"], ["06", "Haryana"], ["09", "Uttar Pradesh"],
@@ -68,7 +68,7 @@ const STEPS = [
   { key: "template", label: "Industry template", desc: "What gets pre-configured", icon: Factory },
   { key: "owner", label: "Owner admin", desc: "Who receives the invite", icon: UserRound },
   { key: "team", label: "Onboarding team", desc: "Manager and go-live target", icon: Users },
-  { key: "review", label: "Review & provision", desc: "Create the tenant", icon: Rocket },
+  { key: "review", label: "Review & create", desc: "Save demo tenant", icon: Rocket },
 ] as const;
 
 const addDays = (iso: string, n: number) => {
@@ -81,6 +81,8 @@ type Form = NewTenantInput & { stateCode: string; feeChoice: string; customFee: 
 
 const initial: Form = {
   name: "", shortName: "", gstin: "", city: "", state: "Maharashtra", stateCode: "27", turnoverBand: "₹5-50 Cr",
+  companyContact: { name: "", email: "", phone: "" },
+  address: { line1: "", line2: "", postalCode: "" },
   template: "cnc_job_shop", plan: "growth", cycle: "annual",
   owner: { name: "", email: "", phone: "" },
   onboardingManager: "Pooja Nair", onboardingFee: 50000, feeChoice: "50000", customFee: "",
@@ -91,6 +93,7 @@ export default function OnboardTenantPage() {
   const router = useRouter();
   const createTenant = usePlatform((s) => s.createTenant);
   const tenants = usePlatform((s) => s.tenants);
+  const plans = usePlatform((s) => s.plans);
   const staff = usePlatform((s) => s.staff);
   const managers = staff.filter((s) => s.status === "active" && (s.role === "onboarding" || s.role === "super_admin"));
 
@@ -98,10 +101,11 @@ export default function OnboardTenantPage() {
   const [f, setF] = React.useState<Form>(initial);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [created, setCreated] = React.useState<Tenant | null>(null);
-  const [busy, setBusy] = React.useState(false);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
   const setOwner = (k: keyof Form["owner"], v: string) => setF((x) => ({ ...x, owner: { ...x.owner, [k]: v } }));
+  const setCompanyContact = (k: keyof Form["companyContact"], v: string) => setF((x) => ({ ...x, companyContact: { ...x.companyContact, [k]: v } }));
+  const setAddress = (k: keyof Form["address"], v: string) => setF((x) => ({ ...x, address: { ...x.address, [k]: v } }));
 
   const fee = f.feeChoice === "custom" ? Number(f.customFee) || 0 : Number(f.feeChoice);
 
@@ -114,6 +118,11 @@ export default function OnboardTenantPage() {
       else if (f.gstin.slice(0, 2) !== f.stateCode) e.gstin = `First two digits must match state code ${f.stateCode} (${f.state})`;
       else if (tenants.some((t) => t.gstin === f.gstin)) e.gstin = "A tenant with this GSTIN already exists";
       if (!f.city.trim()) e.city = "Required";
+      if (!f.address.line1.trim()) e.addressLine1 = "Registered address is required";
+      if (!POSTAL_RE.test(f.address.postalCode)) e.postalCode = "Enter a 6-digit PIN code";
+      if (!f.companyContact.name.trim()) e.companyContactName = "Required";
+      if (!EMAIL_RE.test(f.companyContact.email)) e.companyContactEmail = "Enter a valid email";
+      if (!PHONE_RE.test(f.companyContact.phone)) e.companyContactPhone = "Enter a valid phone number";
     }
     if (i === 1 && f.feeChoice === "custom" && !(Number(f.customFee) >= 0 && f.customFee !== "")) e.customFee = "Enter an amount (0 for none)";
     if (i === 3) {
@@ -139,23 +148,22 @@ export default function OnboardTenantPage() {
     setStep(i);
   };
 
-  const provision = () => {
+  const createDemoTenant = () => {
     for (let k = 0; k < 5; k++) if (!validate(k)) return setStep(k);
-    setBusy(true);
-    setTimeout(() => {
-      const t = createTenant(
-        {
-          name: f.name.trim(), shortName: f.shortName.trim(), gstin: f.gstin, city: f.city.trim(), state: f.state, turnoverBand: f.turnoverBand,
-          template: f.template, plan: f.plan, cycle: f.cycle, owner: { name: f.owner.name.trim(), email: f.owner.email.trim(), phone: f.owner.phone.trim() },
-          onboardingManager: f.onboardingManager, onboardingFee: fee, goLiveTarget: f.goLiveTarget, sandbox: f.sandbox,
-        },
-        PLATFORM_USER.name,
-      );
-      if (f.notes.trim()) usePlatform.getState().updateTenant(t.id, { notes: f.notes.trim() }, PLATFORM_USER.name, "tenant.note", "Added onboarding notes");
-      setBusy(false);
-      setCreated(t);
-      toast.success(`${t.shortName} provisioned`, { description: `Invite emailed to ${t.owner.email}` });
-    }, 900);
+    const t = createTenant(
+      {
+        name: f.name.trim(), shortName: f.shortName.trim(), gstin: f.gstin, city: f.city.trim(), state: f.state,
+        companyContact: { name: f.companyContact.name.trim(), email: f.companyContact.email.trim(), phone: f.companyContact.phone.trim() },
+        address: { line1: f.address.line1.trim(), line2: f.address.line2.trim(), postalCode: f.address.postalCode.trim() },
+        turnoverBand: f.turnoverBand,
+        template: f.template, plan: f.plan, cycle: f.cycle, owner: { name: f.owner.name.trim(), email: f.owner.email.trim(), phone: f.owner.phone.trim() },
+        onboardingManager: f.onboardingManager, onboardingFee: fee, goLiveTarget: f.goLiveTarget, sandbox: f.sandbox,
+      },
+      PLATFORM_USER.name,
+    );
+    if (f.notes.trim()) usePlatform.getState().updateTenant(t.id, { notes: f.notes.trim() }, PLATFORM_USER.name, "tenant.note", "Added onboarding notes");
+    setCreated(t);
+    toast.success(`${t.shortName} added to the demo console`, { description: "Activation invite link is ready; no email or backend request was sent." });
   };
 
   if (created) return <Success t={created} onAnother={() => { setCreated(null); setF(initial); setStep(0); }} onOpen={() => router.push(`/platform/tenants/${created.id}`)} />;
@@ -165,13 +173,13 @@ export default function OnboardTenantPage() {
   return (
     <PlatformPage
       title="Onboard a new tenant"
-      subtitle="Provision the workspace, apply an industry template and invite the owner. Most factories go live in under 14 days."
+      subtitle="Create a demo tenant record, apply its plan and template, and prepare a one-time owner activation link."
       crumbs={[{ label: "Platform", href: "/platform" }, { label: "Tenants", href: "/platform/tenants" }, { label: "Onboard tenant" }]}
       actions={<Button onClick={() => router.push("/platform/tenants")}>Cancel</Button>}
     >
       <div className="mx-auto flex max-w-6xl flex-col gap-4 lg:flex-row lg:items-start">
         {/* Stepper */}
-        <aside className="rounded-xl border border-line bg-surface p-4 shadow-xs lg:sticky lg:top-[68px] lg:w-72 lg:shrink-0">
+        <aside className="rounded-xl border border-line bg-surface p-3 shadow-xs lg:sticky lg:top-[68px] lg:w-72 lg:shrink-0 lg:p-4">
           <div className="flex items-center justify-between text-xs font-medium text-ink-3">
             <span>Progress</span>
             <span className="tabular">{pct}%</span>
@@ -179,16 +187,16 @@ export default function OnboardTenantPage() {
           <div className="mt-1.5 mb-3 h-1.5 overflow-hidden rounded-full bg-surface-3">
             <div className="h-full rounded-full bg-primary-600 transition-[width]" style={{ width: `${pct}%` }} />
           </div>
-          <ol className="flex gap-1 overflow-x-auto lg:flex-col">
+          <ol className="grid grid-cols-6 gap-1 overflow-x-auto lg:flex lg:flex-col">
             {STEPS.map((s, i) => {
               const done = i < step;
               const cur = i === step;
               return (
-                <li key={s.key} className="shrink-0">
+                <li key={s.key} className="min-w-12 shrink-0 lg:w-full">
                   <button
                     onClick={() => goTo(i)}
                     aria-current={cur ? "step" : undefined}
-                    className={cn("flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left transition-colors", cur ? "bg-primary-50" : "hover:bg-surface-2")}
+                    className={cn("flex w-full flex-col items-center gap-1.5 rounded-lg px-1 py-2 text-center transition-colors lg:flex-row lg:items-start lg:gap-3 lg:px-2.5 lg:text-left", cur ? "bg-primary-50" : "hover:bg-surface-2")}
                   >
                     <span
                       className={cn(
@@ -198,9 +206,9 @@ export default function OnboardTenantPage() {
                     >
                       {done ? <Check className="size-3.5" /> : i + 1}
                     </span>
-                    <span className="hidden sm:block">
-                      <span className={cn("block text-sm font-medium", cur ? "text-primary-800" : done ? "text-ink" : "text-ink-2")}>{s.label}</span>
-                      <span className="block text-xs text-ink-3">{s.desc}</span>
+                    <span className="min-w-0">
+                      <span className={cn("block text-[10.5px] leading-tight font-medium lg:text-sm", cur ? "text-primary-800" : done ? "text-ink" : "text-ink-2")}>{s.label}</span>
+                      <span className="hidden text-xs text-ink-3 lg:block">{s.desc}</span>
                     </span>
                   </button>
                 </li>
@@ -230,7 +238,7 @@ export default function OnboardTenantPage() {
                     {STATES.map(([c, n]) => <option key={c} value={`${c}|${n}`}>{c} - {n}</option>)}
                   </Select>
                 </Field>
-                <Field layout="vertical" label="GSTIN" required error={errors.gstin} hint="Verified with the GSP when the tenant is provisioned" htmlFor="gst">
+                <Field layout="vertical" label="GSTIN" required error={errors.gstin} hint="Format and state code are checked locally; no GSP lookup is performed." htmlFor="gst">
                   <Input id="gst" className="font-mono uppercase" maxLength={15} aria-invalid={!!errors.gstin} value={f.gstin} placeholder="27AAKCS4821M1Z5"
                     onChange={(e) => set("gstin", e.target.value.toUpperCase().replace(/\s/g, ""))} />
                 </Field>
@@ -245,13 +253,36 @@ export default function OnboardTenantPage() {
                     {TURNOVER.map((t) => <option key={t}>{t}</option>)}
                   </Select>
                 </Field>
+                <div className="md:col-span-2">
+                  <h3 className="mb-2 border-t border-line pt-4 text-sm font-semibold">Registered address & company contact</h3>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field layout="vertical" label="Address line 1" required error={errors.addressLine1} className="md:col-span-2" htmlFor="addr1">
+                      <Input id="addr1" value={f.address.line1} aria-invalid={!!errors.addressLine1} placeholder="Building, street and area" onChange={(e) => setAddress("line1", e.target.value)} />
+                    </Field>
+                    <Field layout="vertical" label="Address line 2" hint="Optional" htmlFor="addr2">
+                      <Input id="addr2" value={f.address.line2} placeholder="Landmark, unit or industrial estate" onChange={(e) => setAddress("line2", e.target.value)} />
+                    </Field>
+                    <Field layout="vertical" label="PIN code" required error={errors.postalCode} htmlFor="pin">
+                      <Input id="pin" inputMode="numeric" maxLength={6} value={f.address.postalCode} aria-invalid={!!errors.postalCode} placeholder="411001" onChange={(e) => setAddress("postalCode", e.target.value.replace(/\D/g, ""))} />
+                    </Field>
+                    <Field layout="vertical" label="Company contact name" required error={errors.companyContactName} htmlFor="ccn">
+                      <Input id="ccn" value={f.companyContact.name} aria-invalid={!!errors.companyContactName} onChange={(e) => setCompanyContact("name", e.target.value)} />
+                    </Field>
+                    <Field layout="vertical" label="Company contact phone" required error={errors.companyContactPhone} htmlFor="ccp">
+                      <Input id="ccp" value={f.companyContact.phone} aria-invalid={!!errors.companyContactPhone} placeholder="+91 20 5555 0100" onChange={(e) => setCompanyContact("phone", e.target.value)} />
+                    </Field>
+                    <Field layout="vertical" label="Company contact email" required error={errors.companyContactEmail} className="md:col-span-2" htmlFor="cce">
+                      <Input id="cce" type="email" value={f.companyContact.email} aria-invalid={!!errors.companyContactEmail} placeholder="accounts@company.in" onChange={(e) => setCompanyContact("email", e.target.value)} />
+                    </Field>
+                  </div>
+                </div>
               </div>
             )}
 
             {step === 1 && (
               <div className="space-y-5">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm text-ink-2">Choose the subscription. Entitlements switch on instantly; you can change plan later without migration.</p>
+                  <p className="text-sm text-ink-2">Choose the plan and billing cycle to save on the demo tenant record. No billing service is connected.</p>
                   <div className="flex shrink-0 rounded-md border border-line-strong p-0.5" role="group" aria-label="Billing cycle">
                     {(["monthly", "annual"] as const).map((c) => (
                       <button key={c} onClick={() => set("cycle", c)} aria-pressed={f.cycle === c}
@@ -262,8 +293,8 @@ export default function OnboardTenantPage() {
                   </div>
                 </div>
                 <div className="grid gap-3 md:grid-cols-3">
-                  {(Object.keys(PLANS) as PlanKey[]).map((k) => {
-                    const p = PLANS[k];
+                  {(Object.keys(plans) as PlanKey[]).map((k) => {
+                    const p = plans[k];
                     const on = f.plan === k;
                     return (
                       <button key={k} onClick={() => set("plan", k)} aria-pressed={on}
@@ -272,7 +303,7 @@ export default function OnboardTenantPage() {
                           <span className="font-semibold">{p.name}</span>
                           {k === "growth" && <Badge tone="brand" dot={false}>Most popular</Badge>}
                         </div>
-                        <div className="mt-2"><span className="tabular text-2xl font-semibold">{formatINR0(planPrice(k, f.cycle))}</span><span className="text-xs text-ink-3"> /month + GST</span></div>
+                        <div className="mt-2"><span className="tabular text-2xl font-semibold">{formatINR0(planPrice(k, f.cycle, plans))}</span><span className="text-xs text-ink-3"> /month + GST</span></div>
                         <div className="mt-1 text-xs text-ink-3">{p.tagline}</div>
                         <div className="mt-3 text-xs text-ink-2">{p.limits.users} office users · {p.limits.terminals} terminals · {p.limits.whatsapp.toLocaleString("en-IN")} WhatsApp/mo</div>
                         <ul className="mt-3 space-y-1 border-t border-line pt-3">
@@ -314,7 +345,7 @@ export default function OnboardTenantPage() {
 
             {step === 2 && (
               <div className="space-y-4">
-                <p className="text-sm text-ink-2">The template seeds masters, routings, reason codes, approval rules and role templates. The owner can change everything later.</p>
+                <p className="text-sm text-ink-2">The selected industry template is saved on the demo tenant record; no live masters or workspace are provisioned.</p>
                 <div className="grid gap-3 md:grid-cols-2">
                   {(Object.keys(TEMPLATES) as IndustryTemplate[]).map((k) => {
                     const on = f.template === k;
@@ -334,8 +365,8 @@ export default function OnboardTenantPage() {
                 <label className="flex items-start gap-3 rounded-lg border border-line bg-surface-2 p-3">
                   <Checkbox className="mt-0.5" checked={f.sandbox} onChange={(e) => set("sandbox", e.target.checked)} />
                   <span>
-                    <span className="block text-sm font-medium">Also provision a training sandbox</span>
-                    <span className="block text-xs text-ink-3">A separate tenant with demo data for operator and office training. Never billed, reset any time (S8).</span>
+                    <span className="block text-sm font-medium">Flag a training sandbox request</span>
+                    <span className="block text-xs text-ink-3">Saved as a request on this demo tenant only. No separate workspace is created.</span>
                   </span>
                 </label>
               </div>
@@ -356,8 +387,8 @@ export default function OnboardTenantPage() {
                 </div>
                 <div className="grid gap-3 md:grid-cols-3">
                   {[
-                    { icon: <Mail />, title: "Invite by email + WhatsApp", body: "A one-time link valid for 7 days. You can resend it from the tenant page." },
-                    { icon: <ShieldCheck />, title: "Mandatory 2FA", body: "The Owner sets a password and an authenticator app before first sign-in." },
+                    { icon: <Mail />, title: "One-time activation link", body: "A local demo link is prepared. No email or WhatsApp is sent by this frontend." },
+                    { icon: <ShieldCheck />, title: "Activation demo", body: "The invite screen models password and 2FA setup in memory only. Credentials are not stored." },
                     { icon: <Users />, title: "Owner invites the team", body: "Office users, roles and shop-floor terminals are added from the tenant's Settings." },
                   ].map((x) => (
                     <div key={x.title} className="rounded-lg border border-line bg-surface-2 p-3">
@@ -389,17 +420,17 @@ export default function OnboardTenantPage() {
             {step === 5 && (
               <div className="space-y-4">
                 <div className="grid gap-3 md:grid-cols-2">
-                  <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state}`], ["Turnover", f.turnoverBand]]} />
-                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${PLANS[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
-                  <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox", f.sandbox ? "Yes" : "No"]]} />
+                  <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state} ${f.address.postalCode}`], ["Address", `${f.address.line1}${f.address.line2 ? `, ${f.address.line2}` : ""}`], ["Company contact", `${f.companyContact.name} · ${f.companyContact.email}`], ["Contact phone", f.companyContact.phone], ["Turnover", f.turnoverBand]]} />
+                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${plans[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle, plans))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
+                  <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox request", f.sandbox ? "Flagged for demo" : "No"]]} />
                   <ReviewBlock title="Owner & team" onEdit={() => setStep(3)} rows={[["Owner", f.owner.name], ["Email", f.owner.email], ["Mobile", f.owner.phone], ["Manager", f.onboardingManager], ["Go-live target", formatDate(f.goLiveTarget)]]} />
                 </div>
                 <div className="rounded-lg border border-info/20 bg-info-bg px-4 py-3 text-sm">
                   <div className="font-medium text-ink">Provisioning will:</div>
                   <ul className="mt-1 list-disc space-y-0.5 pl-5 text-ink-2">
-                    <li>Create the tenant in ap-south-1 (Mumbai) with row-level isolation</li>
-                    <li>Apply the {TEMPLATES[f.template].label} template and {PLANS[f.plan].name} entitlements</li>
-                    <li>Email and WhatsApp the owner invite to {f.owner.email || "the owner"}</li>
+                    <li>Create a persisted demo tenant record and pending primary-admin membership</li>
+                    <li>Apply the {TEMPLATES[f.template].label} template and {plans[f.plan].name} entitlements in the demo store</li>
+                    <li>Prepare a one-time activation link for {f.owner.email || "the owner"}; delivery is not implemented</li>
                     {fee > 0 && <li>Raise a draft onboarding invoice of {formatINR0(fee)} + GST</li>}
                   </ul>
                 </div>
@@ -413,8 +444,8 @@ export default function OnboardTenantPage() {
             {step < STEPS.length - 1 ? (
               <Button variant="primary" onClick={next}>Continue <ArrowRight /></Button>
             ) : (
-              <Button variant="primary" onClick={provision} disabled={busy}>
-                <Rocket /> {busy ? "Provisioning…" : "Provision tenant & send invite"}
+              <Button variant="primary" onClick={createDemoTenant}>
+                <Rocket /> Create demo tenant & prepare invite
               </Button>
             )}
           </footer>
@@ -444,6 +475,7 @@ function ReviewBlock({ title, rows, onEdit }: { title: string; rows: [string, st
 }
 
 function Success({ t, onAnother, onOpen }: { t: Tenant; onAnother: () => void; onOpen: () => void }) {
+  const plans = usePlatform((s) => s.plans);
   const [origin, setOrigin] = React.useState("");
   React.useEffect(() => {
     // window is only available after mount.
@@ -451,28 +483,33 @@ function Success({ t, onAnother, onOpen }: { t: Tenant; onAnother: () => void; o
     return () => cancelAnimationFrame(id);
   }, []);
   const link = `${origin}/invite/${t.id}`;
-  const copy = () => {
-    navigator.clipboard?.writeText(link).catch(() => undefined);
-    toast.success("Invite link copied");
+  const copy = async () => {
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(link);
+      toast.success("Demo activation link copied");
+    } catch {
+      toast.error("Could not copy the activation link", { description: "Select and copy the link manually." });
+    }
   };
   return (
-    <PlatformPage title="Tenant provisioned" crumbs={[{ label: "Platform", href: "/platform" }, { label: "Tenants", href: "/platform/tenants" }, { label: t.shortName }]}>
+    <PlatformPage title="Demo tenant created" crumbs={[{ label: "Platform", href: "/platform" }, { label: "Tenants", href: "/platform/tenants" }, { label: t.shortName }]}>
       <div className="mx-auto max-w-2xl rounded-xl border border-line bg-surface p-8 text-center shadow-xs">
         <span className="mx-auto flex size-14 items-center justify-center rounded-full bg-success-bg text-success">
           <CheckCircle2 className="size-7" />
         </span>
         <h2 className="mt-4 text-xl font-semibold">{t.shortName} is ready</h2>
         <p className="mt-1 text-sm text-ink-3">
-          {PLANS[t.plan].name} plan · {TEMPLATES[t.template].label} template · tenant code <span className="font-mono">{t.code}</span>
+          {plans[t.plan].name} plan · {TEMPLATES[t.template].label} template · tenant code <span className="font-mono">{t.code}</span>
         </p>
         <div className="mt-6 rounded-lg border border-line bg-surface-2 p-4 text-left">
-          <div className="text-xs font-medium text-ink-3">Owner invite sent to</div>
+          <div className="text-xs font-medium text-ink-3">One-time activation link prepared for</div>
           <div className="text-sm font-medium">{t.owner.name} · {t.owner.email}</div>
           <div className="mt-3 flex gap-2">
             <Input readOnly value={link} className="font-mono text-xs" aria-label="Invite link" />
             <Button onClick={copy}><Copy /> Copy</Button>
           </div>
-          <p className="mt-2 text-xs text-ink-3">Valid for 7 days. The owner sets a password and 2FA, then completes the setup wizard.</p>
+          <p className="mt-2 text-xs text-ink-3">Demo only: no email was sent and no backend account was created. Activation credentials are never saved by this app.</p>
         </div>
         <ol className="mt-6 grid gap-2 text-left text-sm sm:grid-cols-3">
           {["Owner accepts invite & sets 2FA", "Owner completes setup wizard", "You track go-live on the pipeline"].map((s, i) => (

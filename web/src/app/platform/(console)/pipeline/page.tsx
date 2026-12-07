@@ -9,7 +9,7 @@ import { StatCard } from "@/components/platform/p2-ui";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/form";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/overlay";
-import { onboardingProgress, PLANS, PLATFORM_USER, STAGES, TEMPLATES, type Tenant, type TenantStage, usePlatform } from "@/lib/store/platform";
+import { onboardingProgress, PLATFORM_USER, STAGES, TEMPLATES, type Tenant, type TenantStage, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDate, TODAY } from "@/lib/utils";
 
 const STAGE_TONE: Record<string, string> = {
@@ -37,6 +37,7 @@ function GoLive({ t }: { t: Tenant }) {
 
 export default function PipelinePage() {
   const tenants = usePlatform((s) => s.tenants);
+  const plans = usePlatform((s) => s.plans);
   const setStage = usePlatform((s) => s.setStage);
   const [manager, setManager] = React.useState("");
   const [showLive, setShowLive] = React.useState(true);
@@ -140,7 +141,7 @@ export default function PipelinePage() {
                         </Menu>
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        <Badge tone={t.plan === "pro" ? "progress" : t.plan === "growth" ? "brand" : "neutral"} dot={false}>{PLANS[t.plan].name}</Badge>
+                        <Badge tone={t.plan === "pro" ? "progress" : t.plan === "growth" ? "brand" : "neutral"} dot={false}>{plans[t.plan].name}</Badge>
                         {t.status === "trial" && <Badge tone="info" dot={false}>Trial</Badge>}
                         {t.status === "past_due" && <Badge tone="danger" dot={false}>Past due</Badge>}
                         {t.inviteStatus === "pending" && <Badge tone="warning" dot={false}>Invite pending</Badge>}

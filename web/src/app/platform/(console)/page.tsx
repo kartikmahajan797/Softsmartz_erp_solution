@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowRight, Building2, CircleDollarSign, Clock, CreditCa
 import { Card } from "@/components/erp/form-view";
 import { PlatformPage } from "@/components/platform/platform-shell";
 import { HealthBadge, KpiCard, STAGE_TONE, TenantAvatar } from "@/components/platform/p1-common";
-import { mrrOf, PLANS, PLATFORM_USER, type PlanKey, STAGES, usePlatform } from "@/lib/store/platform";
+import { mrrOf, PLATFORM_USER, type PlanKey, STAGES, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDateTime, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
 export default function PlatformOverviewPage() {
@@ -15,8 +15,9 @@ export default function PlatformOverviewPage() {
   const invoices = usePlatform((s) => s.invoices);
   const grants = usePlatform((s) => s.grants);
   const audit = usePlatform((s) => s.audit);
+  const plans = usePlatform((s) => s.plans);
 
-  const mrr = tenants.reduce((a, t) => a + mrrOf(t), 0);
+  const mrr = tenants.reduce((a, t) => a + mrrOf(t, plans), 0);
   const active = tenants.filter((t) => t.stage === "live" && t.status !== "suspended");
   const onboarding = tenants.filter((t) => t.stage !== "live" && t.stage !== "churned");
   const live = tenants.filter((t) => t.wentLiveOn);
@@ -25,9 +26,9 @@ export default function PlatformOverviewPage() {
   const overdueAmt = overdue.reduce((a, i) => a + i.amount + i.gst, 0);
   const pendingGrants = grants.filter((g) => g.status === "requested");
 
-  const byPlan = (Object.keys(PLANS) as PlanKey[]).map((k) => ({
-    name: PLANS[k].name,
-    mrr: tenants.filter((t) => t.plan === k).reduce((a, t) => a + mrrOf(t), 0),
+  const byPlan = (Object.keys(plans) as PlanKey[]).map((k) => ({
+    name: plans[k].name,
+    mrr: tenants.filter((t) => t.plan === k).reduce((a, t) => a + mrrOf(t, plans), 0),
     tenants: tenants.filter((t) => t.plan === k).length,
   }));
 
@@ -159,7 +160,7 @@ export default function PlatformOverviewPage() {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{t.shortName}</span>
                       <span className="block text-xs text-ink-3">
-                        {PLANS[t.plan].name} · {t.city} · {t.usage.users} users
+                        {plans[t.plan].name} · {t.city} · {t.usage.users} users
                       </span>
                     </span>
                     <HealthBadge health={t.health} />

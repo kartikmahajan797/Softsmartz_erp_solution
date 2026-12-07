@@ -95,6 +95,20 @@ export interface TenantUserSummary {
   role: string;
   lastActive: string;
   twoFactor: boolean;
+  status?: "invited" | "active" | "disabled";
+  phone?: string;
+}
+
+export interface CompanyContact {
+  name: string;
+  email: string;
+  phone: string;
+}
+
+export interface TenantAddress {
+  line1: string;
+  line2: string;
+  postalCode: string;
 }
 
 export interface SupportGrant {
@@ -107,6 +121,8 @@ export interface SupportGrant {
   until: string;
   status: "requested" | "active" | "expired" | "revoked" | "denied";
   requestedBy: string;
+  reminderCount?: number;
+  remindedAt?: string;
 }
 
 export interface ImpersonationSession {
@@ -128,6 +144,11 @@ export interface Tenant {
   gstin: string;
   city: string;
   state: string;
+  companyContact?: CompanyContact;
+  address?: TenantAddress;
+  primaryAdmin?: TenantUserSummary & { invitedAt: string };
+  inviteResendCount?: number;
+  sandboxRequested?: boolean;
   turnoverBand: string;
   template: IndustryTemplate;
   plan: PlanKey;
@@ -173,7 +194,10 @@ export interface PlatformStaff {
   role: "super_admin" | "onboarding" | "support" | "billing";
   twoFactor: "hardware_key" | "totp";
   lastActive: string;
-  status: "active" | "disabled";
+  status: "active" | "disabled" | "invited";
+  invited?: boolean;
+  sessionsRevokedAt?: string;
+  twoFactorResetAt?: string;
 }
 
 export interface PlatformAudit {
@@ -322,7 +346,7 @@ const seedAudit: PlatformAudit[] = [
   { id: "pa2", at: "2026-10-02T10:12:00", staff: "Arjun Mehta", action: "support.session.start", tenantId: "t_04", detail: "Started configure session under grant g1" },
   { id: "pa3", at: "2026-10-02T10:00:00", staff: "Kunal Shah", action: "support.grant.request", tenantId: "t_03", detail: "Requested read-only access: IRN failures" },
   { id: "pa4", at: "2026-09-30T16:20:00", staff: "Kartik Mahajan", action: "tenant.create", tenantId: "t_06", detail: "Provisioned Krishna Engineering Works · Starter · CNC job shop template" },
-  { id: "pa5", at: "2026-09-30T16:21:00", staff: "System", action: "tenant.invite.sent", tenantId: "t_06", detail: "Owner invite emailed to ravi@krishnaeng.in" },
+  { id: "pa5", at: "2026-09-30T16:21:00", staff: "System", action: "tenant.invite.created", tenantId: "t_06", detail: "Prepared demo activation link; no email was sent" },
   { id: "pa6", at: "2026-09-26T09:00:00", staff: "Kartik Mahajan", action: "tenant.flag", tenantId: "t_05", detail: "Enabled ai.import (beta) override" },
 ];
 
@@ -345,6 +369,8 @@ export interface NewTenantInput {
   gstin: string;
   city: string;
   state: string;
+  companyContact: CompanyContact;
+  address: TenantAddress;
   turnoverBand: string;
   template: IndustryTemplate;
   plan: PlanKey;
@@ -357,6 +383,7 @@ export interface NewTenantInput {
 }
 
 interface PlatformState {
+  plans: Record<PlanKey, PlanDef>;
   tenants: Tenant[];
   invoices: SubscriptionInvoice[];
   grants: SupportGrant[];
@@ -367,12 +394,17 @@ interface PlatformState {
   /** Active impersonation (support view inside the tenant app). */
   impersonating: { tenantId: string; staff: string; scope: SupportGrant["scope"]; until: string } | null;
   createTenant: (t: NewTenantInput, by: string) => Tenant;
+  updatePlan: (key: PlanKey, patch: Partial<Pick<PlanDef, "monthly" | "features">>, by: string) => void;
+  resendInvite: (id: string, by: string) => void;
+  addStaff: (staff: PlatformStaff, by: string) => void;
+  updateStaff: (id: string, patch: Partial<PlatformStaff>, by: string, action: string, detail: string) => void;
   updateTenant: (id: string, patch: Partial<Tenant>, by: string, action: string, detail: string) => void;
   setStage: (id: string, stage: TenantStage, by: string) => void;
   toggleChecklist: (id: string, key: string) => void;
   setOverride: (id: string, feature: string, value: boolean | null, by: string) => void;
   requestGrant: (g: Omit<SupportGrant, "id" | "status" | "grantedBy">) => void;
   decideGrant: (id: string, approve: boolean, by: string) => void;
+  remindGrant: (id: string, by: string) => void;
   revokeGrant: (id: string, by: string) => void;
   startImpersonation: (grantId: string, staff: string) => void;
   endImpersonation: () => void;
@@ -386,6 +418,7 @@ const now = () => new Date().toISOString().slice(0, 19);
 export const usePlatform = create<PlatformState>()(
   persist(
     (set, get) => ({
+      plans: PLANS,
       tenants: seedTenants,
       invoices: seedInvoices,
       grants: seedGrants,
@@ -400,18 +433,40 @@ export const usePlatform = create<PlatformState>()(
 
       createTenant: (t, by) => {
         const n = get().tenants.length + 1;
-        const code = t.shortName.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) || `T${n}`;
+        const baseCode = t.shortName.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) || `T${n}`;
+        const usedCodes = new Set(get().tenants.map((x) => x.code));
+        let code = baseCode;
+        let suffix = 2;
+        while (usedCodes.has(code)) {
+          const tail = String(suffix++);
+          code = `${baseCode.slice(0, 10 - tail.length)}${tail}`;
+        }
+        const invitedAt = now();
+        const primaryAdmin = {
+          name: t.owner.name,
+          email: t.owner.email,
+          phone: t.owner.phone,
+          role: "Owner / Admin",
+          status: "invited" as const,
+          lastActive: "",
+          twoFactor: false,
+          invitedAt,
+        };
         const tenant: Tenant = {
           id: `t_${String(n).padStart(2, "0")}_${Date.now().toString(36).slice(-4)}`,
-          code, name: t.name, shortName: t.shortName, gstin: t.gstin, city: t.city, state: t.state, turnoverBand: t.turnoverBand,
+          code, name: t.name, shortName: t.shortName, gstin: t.gstin, city: t.city, state: t.state,
+          companyContact: { ...t.companyContact }, address: { ...t.address }, primaryAdmin,
+          inviteResendCount: 0, sandboxRequested: t.sandbox, turnoverBand: t.turnoverBand,
           template: t.template, plan: t.plan, cycle: t.cycle, status: "trial", stage: "provisioning", owner: t.owner, inviteStatus: "pending",
           onboardingManager: t.onboardingManager, onboardingFee: t.onboardingFee, signedOn: now().slice(0, 10), goLiveTarget: t.goLiveTarget,
           region: "ap-south-1", overrides: {}, usage: { users: 0, terminals: 0, whatsapp: 0, storageGb: 0, invoicesMtd: 0, productionEventsMtd: 0 },
-          checklist: checklist(0), users: [], health: "healthy", lastActive: "", notes: t.sandbox ? "Training sandbox provisioned alongside production tenant." : "",
+          checklist: checklist(0),
+          users: [{ ...primaryAdmin, status: "invited" }],
+          health: "healthy", lastActive: "", notes: t.sandbox ? "Training sandbox requested (demo flag only)." : "",
         };
         set((s) => ({ tenants: [tenant, ...s.tenants] }));
-        get().log(by, "tenant.create", `Provisioned ${t.name} · ${PLANS[t.plan].name} · ${TEMPLATES[t.template].label} template`, tenant.id);
-        get().log("System", "tenant.invite.sent", `Owner invite emailed to ${t.owner.email}`, tenant.id);
+        get().log(by, "tenant.create", `Created demo tenant ${t.name} · ${get().plans[t.plan].name} · ${TEMPLATES[t.template].label} template`, tenant.id);
+        get().log(by, "tenant.invite.created", `One-time activation invite link prepared for ${t.owner.email}; delivery is simulated`, tenant.id);
         if (t.onboardingFee > 0) {
           get().addInvoice({
             tenantId: tenant.id, date: now().slice(0, 10), dueDate: now().slice(0, 10), period: "Onboarding",
@@ -419,6 +474,42 @@ export const usePlatform = create<PlatformState>()(
           });
         }
         return tenant;
+      },
+
+      updatePlan: (key, patch, by) => {
+        const current = get().plans[key];
+        const features = patch.features ? [...new Set(patch.features)] : current.features;
+        set((s) => ({
+          plans: { ...s.plans, [key]: { ...s.plans[key], ...patch, features } },
+        }));
+        const next = get().plans[key];
+        get().log(by, "plan.update", `Updated ${next.name} plan · ${next.monthly} / month · ${next.features.length} included modules`);
+      },
+
+      resendInvite: (id, by) => {
+        const tenant = get().tenants.find((x) => x.id === id);
+        if (!tenant || tenant.inviteStatus === "accepted") return;
+        const invitedAt = now();
+        set((s) => ({
+          tenants: s.tenants.map((x) => x.id === id ? {
+            ...x,
+            inviteStatus: "pending",
+            inviteResendCount: (x.inviteResendCount ?? 0) + 1,
+            primaryAdmin: x.primaryAdmin ? { ...x.primaryAdmin, status: "invited", invitedAt } : x.primaryAdmin,
+            users: x.users.map((u) => u.email === x.owner.email ? { ...u, status: "invited" } : u),
+          } : x),
+        }));
+        get().log(by, "tenant.invite.resent", `Prepared activation invite link again for ${tenant.owner.email}; delivery is simulated`, id);
+      },
+
+      addStaff: (staff, by) => {
+        set((s) => ({ staff: [staff, ...s.staff] }));
+        get().log(by, "staff.invite", `Prepared a demo staff invitation for ${staff.name} as ${STAFF_ROLE_LABEL[staff.role]}`);
+      },
+
+      updateStaff: (id, patch, by, action, detail) => {
+        set((s) => ({ staff: s.staff.map((member) => member.id === id ? { ...member, ...patch } : member) }));
+        get().log(by, action, detail);
       },
 
       updateTenant: (id, patch, by, action, detail) => {
@@ -462,6 +553,16 @@ export const usePlatform = create<PlatformState>()(
         const g = get().grants.find((x) => x.id === id);
         set((s) => ({ grants: s.grants.map((x) => (x.id === id ? { ...x, status: approve ? "active" : "denied", grantedBy: by } : x)) }));
         if (g) get().log(by, approve ? "support.grant.approve" : "support.grant.deny", `${approve ? "Granted" : "Denied"} support access to ${g.requestedBy}`, g.tenantId);
+      },
+
+      remindGrant: (id, by) => {
+        const grant = get().grants.find((x) => x.id === id);
+        if (!grant || grant.status !== "requested") return;
+        const remindedAt = now();
+        set((s) => ({
+          grants: s.grants.map((x) => x.id === id ? { ...x, remindedAt, reminderCount: (x.reminderCount ?? 0) + 1 } : x),
+        }));
+        get().log(by, "support.grant.reminder", `Logged a demo reminder for ${grant.requestedBy}; no message was sent`, grant.tenantId);
       },
 
       revokeGrant: (id, by) => {
@@ -508,15 +609,17 @@ export const usePlatform = create<PlatformState>()(
 
 /* ---------------- Selectors / helpers ---------------- */
 
-export const planPrice = (plan: PlanKey, cycle: "monthly" | "annual") => Math.round(PLANS[plan].monthly * (cycle === "annual" ? 0.85 : 1));
+export const planPrice = (plan: PlanKey, cycle: "monthly" | "annual", plans: Record<PlanKey, PlanDef> = PLANS) =>
+  Math.round(plans[plan].monthly * (cycle === "annual" ? 0.85 : 1));
 
 /** Plan entitlement merged with per-tenant overrides. */
-export function featureOn(t: Tenant, feature: string) {
+export function featureOn(t: Tenant, feature: string, plans: Record<PlanKey, PlanDef> = PLANS) {
   if (feature in t.overrides) return t.overrides[feature];
-  return PLANS[t.plan].features.includes(feature);
+  return plans[t.plan].features.includes(feature);
 }
 
-export const mrrOf = (t: Tenant) => (t.status === "suspended" || t.stage === "churned" ? 0 : planPrice(t.plan, t.cycle));
+export const mrrOf = (t: Tenant, plans: Record<PlanKey, PlanDef> = PLANS) =>
+  (t.status === "suspended" || t.stage === "churned" ? 0 : planPrice(t.plan, t.cycle, plans));
 
 export const onboardingProgress = (t: Tenant) => Math.round((t.checklist.filter((c) => c.done).length / t.checklist.length) * 100);
 

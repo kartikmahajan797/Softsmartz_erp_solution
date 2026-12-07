@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Logo } from "@/components/shell/sidebar";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input } from "@/components/ui/form";
-import { PLANS, TEMPLATES, usePlatform } from "@/lib/store/platform";
+import { TEMPLATES, usePlatform } from "@/lib/store/platform";
 import { cn, formatDate } from "@/lib/utils";
 
 const STEPS = [
@@ -36,6 +36,7 @@ export default function InvitePage() {
   const { token } = useParams<{ token: string }>();
   const router = useRouter();
   const tenant = usePlatform((s) => s.tenants.find((t) => t.id === token));
+  const plans = usePlatform((s) => s.plans);
   const updateTenant = usePlatform((s) => s.updateTenant);
   const [hydrated, setHydrated] = React.useState(false);
   const [step, setStep] = React.useState(0);
@@ -63,7 +64,7 @@ export default function InvitePage() {
     );
   }
 
-  if (!tenant) {
+  if (!tenant || tenant.inviteStatus === "expired") {
     return (
       <Frame>
         <div className="mx-auto max-w-md rounded-2xl border border-line bg-surface p-8 text-center shadow-sm">
@@ -72,7 +73,7 @@ export default function InvitePage() {
           </span>
           <h1 className="mt-4 text-xl font-semibold tracking-tight">This invitation link isn&apos;t valid</h1>
           <p className="mt-2 text-sm text-ink-2">
-            The link may have been mistyped, or the invitation was withdrawn. Ask your Factory ERP onboarding manager to send a new one.
+            {!tenant ? "The link may have been mistyped or the tenant record is unavailable." : "This demo activation link has expired. Ask the platform operator to prepare it again."} This frontend does not send invitations.
           </p>
           <div className="mt-6 flex justify-center gap-2">
             <Link href="/login"><Button>Go to sign in</Button></Link>
@@ -100,12 +101,25 @@ export default function InvitePage() {
       setTimeout(() => {
         updateTenant(
           tenant.id,
-          { inviteStatus: "accepted", checklist: tenant.checklist.map((c) => (c.key === "invite" ? { ...c, done: true } : c)), lastActive: new Date().toISOString().slice(0, 19) },
+          {
+            inviteStatus: "accepted",
+            checklist: tenant.checklist.map((c) => (c.key === "invite" ? { ...c, done: true } : c)),
+            lastActive: new Date().toISOString().slice(0, 19),
+            usage: { ...tenant.usage, users: Math.max(tenant.usage.users, 1) },
+            primaryAdmin: {
+              name: tenant.owner.name, email: tenant.owner.email, phone: tenant.owner.phone, role: "Owner / Admin",
+              status: "active", lastActive: new Date().toISOString().slice(0, 19), twoFactor: true,
+              invitedAt: tenant.primaryAdmin?.invitedAt ?? tenant.signedOn,
+            },
+            users: tenant.users.some((u) => u.email === tenant.owner.email)
+              ? tenant.users.map((u) => u.email === tenant.owner.email ? { ...u, status: "active", twoFactor: true, lastActive: new Date().toISOString().slice(0, 19) } : u)
+              : [...tenant.users, { name: tenant.owner.name, email: tenant.owner.email, phone: tenant.owner.phone, role: "Owner / Admin", status: "active", lastActive: new Date().toISOString().slice(0, 19), twoFactor: true }],
+          },
           tenant.owner.name,
           "tenant.invite.accepted",
           `${tenant.owner.name} accepted the owner invite and enabled 2FA`,
         );
-        toast.success("Your account is ready", { description: "Let's set up your factory" });
+        toast.success("Demo activation complete", { description: "The invite status and primary-admin membership were updated locally." });
         router.push("/onboarding");
       }, 700);
       return;
@@ -135,26 +149,27 @@ export default function InvitePage() {
             Set up <span className="text-[#f5b971]">{tenant.name}</span> on Factory ERP
           </h1>
           <p className="mt-2 text-sm text-white/65">
-            {tenant.onboardingManager} from the Factory ERP onboarding team created your workspace. As the Owner you&apos;ll control users, approvals and company settings.
+            {tenant.onboardingManager} prepared this demo activation link. No workspace or authenticated account is created by this frontend.
           </p>
           <dl className="mt-6 grid grid-cols-2 gap-3 text-sm">
             <Info label="Your role" value="Owner / Admin" />
             <Info label="Sign-in email" value={tenant.owner.email} />
-            <Info label="Plan" value={`${PLANS[tenant.plan].name} · ${tenant.cycle === "annual" ? "annual" : "monthly"}`} />
+            <Info label="Plan" value={`${plans[tenant.plan].name} · ${tenant.cycle === "annual" ? "annual" : "monthly"}`} />
             <Info label="Industry template" value={TEMPLATES[tenant.template].label} />
             <Info label="GSTIN" value={tenant.gstin} mono />
             <Info label="Go-live target" value={formatDate(tenant.goLiveTarget)} />
           </dl>
           <div className="mt-6 rounded-xl bg-white/6 p-4 text-sm">
-            <div className="font-medium">What happens next</div>
+            <div className="font-medium">Demo activation steps</div>
             <ol className="mt-2 space-y-1.5 text-white/70">
               <li className="flex gap-2"><span className="text-[#5fd0c9]">1.</span> Secure your account (password + 2FA)</li>
               <li className="flex gap-2"><span className="text-[#5fd0c9]">2.</span> Confirm company, plant, shifts and opening balances</li>
               <li className="flex gap-2"><span className="text-[#5fd0c9]">3.</span> Invite your team and go live — usually within 14 days</li>
             </ol>
           </div>
+          <p className="mt-4 text-xs text-white/55">Frontend demo only: password input remains in memory and is never persisted; no email or authentication service is connected.</p>
           <div className="mt-6 flex items-center gap-2 text-xs text-white/45">
-            <ShieldCheck className="size-3.5 text-[#7fd4b0]" /> Data hosted in India (AWS Mumbai) · isolated per company
+            <ShieldCheck className="size-3.5 text-[#7fd4b0]" /> Local demo data only · no cloud hosting or isolation is provided
           </div>
         </section>
 

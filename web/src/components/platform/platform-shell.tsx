@@ -64,7 +64,7 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
       {open && <div className="fixed inset-0 z-30 bg-brand-950/40 lg:hidden" onClick={() => setOpen(false)} />}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-[var(--sidebar-w)] flex-col bg-[#0b1216] text-white/80 transition-transform duration-200",
+          "fixed inset-y-0 left-0 z-40 flex w-[var(--sidebar-w)] flex-col border-r border-white/6 bg-[linear-gradient(180deg,#0b1a20_0%,#091116_100%)] text-white/80 transition-transform duration-200",
           open ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
         )}
         aria-label="Platform navigation"
@@ -84,8 +84,8 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
                   onClick={() => setOpen(false)}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "group relative mb-0.5 flex h-9 items-center gap-3 rounded-md px-2.5 text-[13.5px] font-medium transition-colors",
-                    active ? "bg-white/10 text-white" : "text-white/65 hover:bg-white/6 hover:text-white",
+                    "group relative mb-0.5 flex h-9 items-center gap-3 rounded-md px-2.5 text-[13.5px] font-medium transition-all",
+                    active ? "bg-white/[0.11] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]" : "text-white/65 hover:bg-white/6 hover:text-white",
                   )}
                 >
                   {active && <span className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-[#f5b971]" />}
@@ -105,13 +105,13 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
           </Link>
           <div className="flex items-start gap-2 rounded-lg bg-white/5 px-3 py-2.5 text-2xs text-white/55">
             <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-[#7fd4b0]" />
-            Tenant data is visible only through consented, time-boxed support sessions. Every action is audited.
+            Support access and audit entries are demo state only; no backend access controls or immutable audit service is connected.
           </div>
         </div>
       </aside>
 
       <div className="flex min-h-screen flex-col lg:pl-[var(--sidebar-w)]">
-        <header className="sticky top-0 z-20 flex h-[var(--header-h)] items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur sm:px-4">
+        <header className="sticky top-0 z-20 flex h-[var(--header-h)] items-center gap-2 border-b border-line bg-surface/95 px-3 shadow-[0_1px_0_rgba(16,24,40,0.02)] backdrop-blur sm:px-4">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open navigation">
             <MenuIcon />
           </Button>
@@ -140,7 +140,7 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <MenuSeparator />
                 <MenuItem icon={<ExternalLink />} onSelect={() => router.push("/dashboard")}>Open tenant app (demo)</MenuItem>
-                <MenuItem icon={<LogOut />} onSelect={() => router.push("/platform/login")}>Sign out</MenuItem>
+                <MenuItem icon={<LogOut />} onSelect={() => router.push("/platform/login")}>Sign out (demo)</MenuItem>
               </MenuContent>
             </Menu>
           </div>
@@ -167,7 +167,7 @@ export function PlatformPage({
 }) {
   return (
     <div className="flex flex-1 flex-col">
-      <div className="border-b border-line bg-surface px-4 pt-4 pb-3 sm:px-6">
+      <div className="border-b border-line bg-[linear-gradient(180deg,var(--surface)_0%,var(--surface-2)_100%)] px-4 pt-4 pb-3 sm:px-6">
         {crumbs && crumbs.length > 0 && (
           <nav aria-label="Breadcrumb" className="mb-1 flex items-center gap-1 text-xs text-ink-3">
             {crumbs.map((c, i) => (
