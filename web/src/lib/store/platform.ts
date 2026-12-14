@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { toast } from "sonner";
 
 /*
  * Platform (super-admin) data: the SaaS operator's view across all tenants.
@@ -173,6 +174,46 @@ export interface Tenant {
   notes: string;
 }
 
+export function isPlatformTenant(value: unknown): value is Tenant {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  const owner = record.owner;
+  return (
+    typeof record.id === "string" &&
+    typeof record.code === "string" &&
+    typeof record.name === "string" &&
+    typeof record.shortName === "string" &&
+    typeof record.gstin === "string" &&
+    typeof record.city === "string" &&
+    typeof record.state === "string" &&
+    typeof record.turnoverBand === "string" &&
+    typeof record.template === "string" &&
+    record.template in TEMPLATES &&
+    typeof record.plan === "string" &&
+    record.plan in PLANS &&
+    (record.cycle === "monthly" || record.cycle === "annual") &&
+    ["trial", "active", "past_due", "suspended", "offboarding"].includes(String(record.status)) &&
+    ["signed", "provisioning", "configuring", "data_migration", "training", "live", "churned"].includes(String(record.stage)) &&
+    typeof owner === "object" && owner !== null &&
+    typeof (owner as Record<string, unknown>).name === "string" &&
+    typeof (owner as Record<string, unknown>).email === "string" &&
+    typeof (owner as Record<string, unknown>).phone === "string" &&
+    typeof record.inviteStatus === "string" &&
+    typeof record.onboardingManager === "string" &&
+    typeof record.onboardingFee === "number" &&
+    typeof record.signedOn === "string" &&
+    typeof record.goLiveTarget === "string" &&
+    record.region === "ap-south-1" &&
+    typeof record.overrides === "object" && record.overrides !== null &&
+    typeof record.usage === "object" && record.usage !== null &&
+    Array.isArray(record.checklist) &&
+    Array.isArray(record.users) &&
+    typeof record.health === "string" &&
+    typeof record.lastActive === "string" &&
+    typeof record.notes === "string"
+  );
+}
+
 export interface SubscriptionInvoice {
   id: string;
   number: string;
@@ -194,10 +235,62 @@ export interface PlatformStaff {
   role: "super_admin" | "onboarding" | "support" | "billing";
   twoFactor: "hardware_key" | "totp";
   lastActive: string;
+<<<<<<< HEAD
   status: "active" | "disabled" | "invited";
   invited?: boolean;
   sessionsRevokedAt?: string;
   twoFactorResetAt?: string;
+=======
+  status: "active" | "disabled";
+  /** Invited but has not signed in yet. */
+  invited?: boolean;
+  hasPassword?: boolean;
+}
+
+/* ---------------- Tenant users ---------------- */
+
+export type TenantUserRole = "owner" | "manager" | "production" | "store" | "accountant" | "sales";
+
+export const TENANT_ROLE_LABEL: Record<TenantUserRole, string> = {
+  owner: "Tenant super admin",
+  manager: "Plant manager",
+  production: "Production head",
+  store: "Store keeper",
+  accountant: "Accountant",
+  sales: "Sales & purchase",
+};
+
+export interface TenantUser {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  role: TenantUserRole;
+  status: "invited" | "active" | "disabled";
+  hasPassword: boolean;
+  passwordSetAt: string;
+  lastLogin: string;
+  createdAt: string;
+}
+
+/** Same policy as the API: 10–128 characters with letters and numbers. */
+export function passwordProblem(p: string): string | null {
+  if (p.length < 10) return "Use at least 10 characters";
+  if (p.length > 128) return "Use at most 128 characters";
+  if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) return "Use letters and numbers";
+  return null;
+}
+
+/** Random strong password for handing over to a user. */
+export function generatePassword(length = 14) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#%";
+  const bytes = new Uint32Array(length);
+  crypto.getRandomValues(bytes);
+  let out = Array.from(bytes, (b) => chars[b % chars.length]).join("");
+  if (!/\d/.test(out)) out = out.slice(0, -1) + "7";
+  if (!/[A-Za-z]/.test(out)) out = "K" + out.slice(1);
+  return out;
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 }
 
 export interface PlatformAudit {
@@ -225,88 +318,29 @@ export const STAFF_ROLE_LABEL: Record<PlatformStaff["role"], string> = {
   billing: "Billing",
 };
 
-/* ---------------- Seed ---------------- */
+/* ---------------- API ---------------- */
 
-const checklist = (doneCount: number): ChecklistItem[] => CHECKLIST.map((c, i) => ({ ...c, done: i < doneCount }));
+/** The signed-in platform staff member, as returned by the API. */
+export interface PlatformIdentity {
+  id: string;
+  name: string;
+  email: string;
+  role: PlatformStaff["role"];
+}
 
-const seedTenants: Tenant[] = [
-  {
-    id: "t_01", code: "SHAKTI", name: "Shakti Precision Components Pvt Ltd", shortName: "Shakti Precision", gstin: "27AAKCS4821M1Z5",
-    city: "Pune", state: "Maharashtra", turnoverBand: "₹5-50 Cr", template: "cnc_job_shop", plan: "growth", cycle: "annual",
-    status: "active", stage: "live", owner: { name: "Rajesh Agarwal", email: "rajesh@shaktiprecision.in", phone: "+91 98220 41870" },
-    inviteStatus: "accepted", onboardingManager: "Pooja Nair", onboardingFee: 50000, signedOn: "2026-03-10", goLiveTarget: "2026-04-01", wentLiveOn: "2026-04-01",
-    region: "ap-south-1", overrides: { "ai.import": true },
-    usage: { users: 4, terminals: 7, whatsapp: 1684, storageGb: 6.4, invoicesMtd: 212, productionEventsMtd: 18420 },
-    checklist: checklist(9), health: "healthy", lastActive: "2026-10-02T14:02:00", notes: "Reference customer. Interested in Pro for People module.",
-    users: [
-      { name: "Rajesh Agarwal", email: "rajesh@shaktiprecision.in", role: "Owner / Admin", lastActive: "2026-10-02T14:02:00", twoFactor: true },
-      { name: "Meera Iyer", email: "meera@shaktiprecision.in", role: "Accountant", lastActive: "2026-10-02T13:48:00", twoFactor: true },
-      { name: "Prakash Deshmukh", email: "prakash@shaktiprecision.in", role: "Production head", lastActive: "2026-10-02T09:58:00", twoFactor: false },
-      { name: "Santosh Kale", email: "santosh@shaktiprecision.in", role: "Store keeper", lastActive: "2026-10-02T13:21:00", twoFactor: false },
-    ],
-  },
-  {
-    id: "t_02", code: "VARAD", name: "Varad Fabricators LLP", shortName: "Varad Fabricators", gstin: "27AAQFV2210K1Z8",
-    city: "Nashik", state: "Maharashtra", turnoverBand: "₹5-50 Cr", template: "fabrication", plan: "growth", cycle: "monthly",
-    status: "active", stage: "live", owner: { name: "Sachin Varade", email: "sachin@varadfab.in", phone: "+91 98500 11223" },
-    inviteStatus: "accepted", onboardingManager: "Pooja Nair", onboardingFee: 35000, signedOn: "2026-05-02", goLiveTarget: "2026-05-20", wentLiveOn: "2026-05-22",
-    region: "ap-south-1", overrides: {},
-    usage: { users: 5, terminals: 4, whatsapp: 920, storageGb: 3.1, invoicesMtd: 96, productionEventsMtd: 6210 },
-    checklist: checklist(9), health: "healthy", lastActive: "2026-10-02T12:40:00", notes: "",
-    users: [{ name: "Sachin Varade", email: "sachin@varadfab.in", role: "Owner / Admin", lastActive: "2026-10-02T12:40:00", twoFactor: true }],
-  },
-  {
-    id: "t_03", code: "POLYMOLD", name: "Polymold Industries Pvt Ltd", shortName: "Polymold Industries", gstin: "24AABCP7781Q1Z2",
-    city: "Ahmedabad", state: "Gujarat", turnoverBand: "₹5-50 Cr", template: "plastics", plan: "pro", cycle: "annual",
-    status: "active", stage: "live", owner: { name: "Hiren Shah", email: "hiren@polymold.co.in", phone: "+91 98250 77881" },
-    inviteStatus: "accepted", onboardingManager: "Arjun Mehta", onboardingFee: 75000, signedOn: "2026-04-15", goLiveTarget: "2026-05-10", wentLiveOn: "2026-05-14",
-    region: "ap-south-1", overrides: {},
-    usage: { users: 11, terminals: 18, whatsapp: 6420, storageGb: 21.8, invoicesMtd: 388, productionEventsMtd: 41200 },
-    checklist: checklist(9), health: "at_risk", lastActive: "2026-10-02T11:05:00", notes: "3 IRN failures this week — GSP credential rotation pending.",
-    users: [{ name: "Hiren Shah", email: "hiren@polymold.co.in", role: "Owner / Admin", lastActive: "2026-10-01T19:10:00", twoFactor: true }],
-  },
-  {
-    id: "t_04", code: "SAIAUTO", name: "Sai Auto Components", shortName: "Sai Auto Components", gstin: "33AAMFS4410C1Z7",
-    city: "Hosur", state: "Tamil Nadu", turnoverBand: "₹5-50 Cr", template: "auto_components", plan: "growth", cycle: "annual",
-    status: "trial", stage: "data_migration", owner: { name: "K. Senthil Kumar", email: "senthil@saiauto.in", phone: "+91 94430 55102" },
-    inviteStatus: "accepted", onboardingManager: "Arjun Mehta", onboardingFee: 50000, signedOn: "2026-09-12", goLiveTarget: "2026-10-10",
-    region: "ap-south-1", overrides: {},
-    usage: { users: 3, terminals: 2, whatsapp: 40, storageGb: 0.8, invoicesMtd: 0, productionEventsMtd: 310 },
-    checklist: checklist(4), health: "healthy", lastActive: "2026-10-02T10:30:00", notes: "Opening stock file has 214 HSN errors; call booked Fri.",
-    users: [{ name: "K. Senthil Kumar", email: "senthil@saiauto.in", role: "Owner / Admin", lastActive: "2026-10-02T10:30:00", twoFactor: true }],
-  },
-  {
-    id: "t_05", code: "BHARATFORG", name: "Bharat Precision Forgings", shortName: "Bharat Forgings", gstin: "06AAHFB3302N1Z4",
-    city: "Faridabad", state: "Haryana", turnoverBand: "Above ₹50 Cr", template: "auto_components", plan: "pro", cycle: "annual",
-    status: "trial", stage: "configuring", owner: { name: "Vikram Malhotra", email: "vikram@bharatforgings.com", phone: "+91 98110 33004" },
-    inviteStatus: "accepted", onboardingManager: "Pooja Nair", onboardingFee: 75000, signedOn: "2026-09-25", goLiveTarget: "2026-10-20",
-    region: "ap-south-1", overrides: { "ai.import": true },
-    usage: { users: 2, terminals: 0, whatsapp: 0, storageGb: 0.2, invoicesMtd: 0, productionEventsMtd: 0 },
-    checklist: checklist(2), health: "healthy", lastActive: "2026-10-01T17:20:00", notes: "Needs multi-plant (R3) — agreed single plant for now.",
-    users: [{ name: "Vikram Malhotra", email: "vikram@bharatforgings.com", role: "Owner / Admin", lastActive: "2026-10-01T17:20:00", twoFactor: true }],
-  },
-  {
-    id: "t_06", code: "KRISHNA", name: "Krishna Engineering Works", shortName: "Krishna Engineering", gstin: "29AAGFK9921P1Z1",
-    city: "Bengaluru", state: "Karnataka", turnoverBand: "Up to ₹5 Cr", template: "cnc_job_shop", plan: "starter", cycle: "monthly",
-    status: "active", stage: "provisioning", owner: { name: "Ravi Kumar", email: "ravi@krishnaeng.in", phone: "+91 99000 41230" },
-    inviteStatus: "pending", onboardingManager: "Arjun Mehta", onboardingFee: 25000, signedOn: "2026-09-30", goLiveTarget: "2026-10-18",
-    region: "ap-south-1", overrides: {},
-    usage: { users: 0, terminals: 0, whatsapp: 0, storageGb: 0, invoicesMtd: 0, productionEventsMtd: 0 },
-    checklist: checklist(0), health: "healthy", lastActive: "", notes: "Invite sent 30-Sep; reminder due.",
-    users: [],
-  },
-  {
-    id: "t_07", code: "OMSAI", name: "Om Sai Press Tools", shortName: "Om Sai Press Tools", gstin: "27AAJFO5512H1Z9",
-    city: "Aurangabad", state: "Maharashtra", turnoverBand: "Up to ₹5 Cr", template: "fabrication", plan: "starter", cycle: "monthly",
-    status: "past_due", stage: "live", owner: { name: "Ganesh Patil", email: "ganesh@omsaitools.in", phone: "+91 97650 12890" },
-    inviteStatus: "accepted", onboardingManager: "Pooja Nair", onboardingFee: 25000, signedOn: "2026-06-01", goLiveTarget: "2026-06-20", wentLiveOn: "2026-06-25",
-    region: "ap-south-1", overrides: {},
-    usage: { users: 3, terminals: 2, whatsapp: 410, storageGb: 1.2, invoicesMtd: 31, productionEventsMtd: 1820 },
-    checklist: checklist(9), health: "critical", lastActive: "2026-09-29T16:00:00", notes: "September invoice overdue 12 days. Usage dropping.",
-    users: [{ name: "Ganesh Patil", email: "ganesh@omsaitools.in", role: "Owner / Admin", lastActive: "2026-09-29T16:00:00", twoFactor: false }],
-  },
-];
+interface PlatformSnapshot {
+  me: PlatformIdentity;
+  tenants: Tenant[];
+  invoices: SubscriptionInvoice[];
+  grants: SupportGrant[];
+  sessions: ImpersonationSession[];
+  staff: PlatformStaff[];
+  audit: PlatformAudit[];
+  health: ServiceHealth[];
+  tenantUsers: TenantUser[];
+}
 
+<<<<<<< HEAD
 const seedInvoices: SubscriptionInvoice[] = [
   { id: "si1", number: "FE/SUB/26-27/0418", tenantId: "t_01", date: "2026-10-01", dueDate: "2026-10-15", period: "Oct 2026", description: "Growth plan · annual (monthly instalment)", amount: 14900 * 0.85 * 1, gst: 14900 * 0.85 * 0.18, status: "due" },
   { id: "si2", number: "FE/SUB/26-27/0419", tenantId: "t_02", date: "2026-10-01", dueDate: "2026-10-15", period: "Oct 2026", description: "Growth plan · monthly", amount: 14900, gst: 2682, status: "paid", paidOn: "2026-10-02" },
@@ -360,6 +394,21 @@ const seedHealth: ServiceHealth[] = [
   { key: "db", name: "PostgreSQL (Multi-AZ)", kind: "infra", status: "operational", metric: "CPU 23% · PITR on", detail: "ap-south-1" },
   { key: "backup", name: "Backups", kind: "infra", status: "operational", metric: "Last 02:00 IST", detail: "35-day retention" },
 ];
+=======
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(`/api/v1/platform/${path}`, {
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const result: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = typeof result === "object" && result !== null && "message" in result ? String((result as { message: unknown }).message) : "";
+    throw new Error(message || `Platform API request failed (${response.status})`);
+  }
+  return result as T;
+}
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
 /* ---------------- Store ---------------- */
 
@@ -383,7 +432,12 @@ export interface NewTenantInput {
 }
 
 interface PlatformState {
+<<<<<<< HEAD
   plans: Record<PlanKey, PlanDef>;
+=======
+  me: PlatformIdentity | null;
+  loaded: boolean;
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   tenants: Tenant[];
   invoices: SubscriptionInvoice[];
   grants: SupportGrant[];
@@ -391,6 +445,7 @@ interface PlatformState {
   staff: PlatformStaff[];
   audit: PlatformAudit[];
   health: ServiceHealth[];
+<<<<<<< HEAD
   /** Active impersonation (support view inside the tenant app). */
   impersonating: { tenantId: string; staff: string; scope: SupportGrant["scope"]; until: string } | null;
   createTenant: (t: NewTenantInput, by: string) => Tenant;
@@ -411,12 +466,42 @@ interface PlatformState {
   addInvoice: (inv: Omit<SubscriptionInvoice, "id" | "number">) => void;
   setInvoiceStatus: (id: string, status: SubscriptionInvoice["status"]) => void;
   log: (staff: string, action: string, detail: string, tenantId?: string) => void;
+=======
+  tenantUsers: TenantUser[];
+  /** Active support session (consent-based). */
+  impersonating: { tenantId: string; sessionId?: string; staff: string; scope: SupportGrant["scope"]; until: string } | null;
+  /** Load every console dataset from the platform API. */
+  load: () => Promise<void>;
+  mergeApiTenants: (tenants: Tenant[]) => void;
+  /* The `by` arguments are kept for call-site compatibility; the API records the signed-in staff member. */
+  updateTenant: (id: string, patch: Partial<Tenant>, by: string, action: string, detail: string) => Promise<void>;
+  setStage: (id: string, stage: TenantStage, by: string) => Promise<void>;
+  toggleChecklist: (id: string, key: string) => Promise<void>;
+  setOverride: (id: string, feature: string, value: boolean | null, by: string) => Promise<void>;
+  requestGrant: (g: Omit<SupportGrant, "id" | "status" | "grantedBy">) => Promise<void>;
+  decideGrant: (id: string, approve: boolean, by: string) => Promise<void>;
+  setGrantWindow: (id: string, from: string, until: string) => Promise<void>;
+  revokeGrant: (id: string, by: string) => Promise<void>;
+  startImpersonation: (grantId: string, staff: string) => Promise<void>;
+  endImpersonation: () => Promise<void>;
+  addInvoice: (inv: Omit<SubscriptionInvoice, "id" | "number">) => Promise<void>;
+  setInvoiceStatus: (id: string, status: SubscriptionInvoice["status"]) => Promise<void>;
+  inviteStaff: (s: { name: string; email: string; role: PlatformStaff["role"] }) => Promise<void>;
+  setStaffStatus: (id: string, status: PlatformStaff["status"]) => Promise<void>;
+  revokeStaffSessions: (id: string) => Promise<void>;
+  log: (staff: string, action: string, detail: string, tenantId?: string) => Promise<void>;
+  addTenantUser: (tenantId: string, u: { name: string; email: string; role: TenantUserRole; password?: string }) => Promise<void>;
+  updateTenantUser: (id: string, patch: { name?: string; role?: TenantUserRole; status?: "active" | "disabled" }) => Promise<void>;
+  setTenantUserPassword: (id: string, password: string) => Promise<void>;
+  setStaffPassword: (id: string, password: string) => Promise<void>;
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 }
 
 const now = () => new Date().toISOString().slice(0, 19);
 
 export const usePlatform = create<PlatformState>()(
   persist(
+<<<<<<< HEAD
     (set, get) => ({
       plans: PLANS,
       tenants: seedTenants,
@@ -472,10 +557,28 @@ export const usePlatform = create<PlatformState>()(
             tenantId: tenant.id, date: now().slice(0, 10), dueDate: now().slice(0, 10), period: "Onboarding",
             description: "Onboarding package", amount: t.onboardingFee, gst: t.onboardingFee * 0.18, status: "draft",
           });
+=======
+    (set, get) => {
+      /** Apply an optimistic change, send it to the API, then reload from the server (rolls back on failure). */
+      const mutate = async (optimistic: (s: PlatformState) => Partial<PlatformState>, request: () => Promise<unknown>) => {
+        set((s) => optimistic(s));
+        try {
+          await request();
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Could not save the change");
+          throw error;
+        } finally {
+          await get().load().catch(() => undefined);
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
         }
-        return tenant;
-      },
+      };
+      const patchTenant = (id: string, patch: Partial<Tenant>, action: string, detail: string) =>
+        mutate(
+          (s) => ({ tenants: s.tenants.map((t) => (t.id === id ? { ...t, ...patch } : t)) }),
+          () => api(`tenants/${encodeURIComponent(id)}`, "PATCH", { patch, action, detail }),
+        );
 
+<<<<<<< HEAD
       updatePlan: (key, patch, by) => {
         const current = get().plans[key];
         const features = patch.features ? [...new Set(patch.features)] : current.features;
@@ -516,45 +619,44 @@ export const usePlatform = create<PlatformState>()(
         set((s) => ({ tenants: s.tenants.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
         get().log(by, action, detail, id);
       },
+=======
+      return {
+        me: null,
+        loaded: false,
+        tenants: [],
+        invoices: [],
+        grants: [],
+        sessions: [],
+        staff: [],
+        audit: [],
+        health: [],
+        tenantUsers: [],
+        impersonating: null,
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
-      setStage: (id, stage, by) => {
-        const t = get().tenants.find((x) => x.id === id);
-        if (!t) return;
-        set((s) => ({
-          tenants: s.tenants.map((x) =>
-            x.id === id ? { ...x, stage, status: stage === "live" && x.status === "trial" ? "active" : x.status, wentLiveOn: stage === "live" ? x.wentLiveOn ?? now().slice(0, 10) : x.wentLiveOn } : x,
-          ),
-        }));
-        get().log(by, "tenant.stage", `Moved ${t.shortName} to ${STAGES.find((s) => s.key === stage)?.label ?? stage}`, id);
-      },
+        load: async () => {
+          const snap = await api<PlatformSnapshot>("state");
+          set({ ...snap, loaded: true });
+        },
 
-      toggleChecklist: (id, key) =>
-        set((s) => ({ tenants: s.tenants.map((t) => (t.id === id ? { ...t, checklist: t.checklist.map((c) => (c.key === key ? { ...c, done: !c.done } : c)) } : t)) })),
-
-      setOverride: (id, feature, value, by) => {
-        set((s) => ({
-          tenants: s.tenants.map((t) => {
-            if (t.id !== id) return t;
-            const o = { ...t.overrides };
-            if (value === null) delete o[feature];
-            else o[feature] = value;
-            return { ...t, overrides: o };
+        mergeApiTenants: (apiTenants) =>
+          set((s) => {
+            const apiIds = new Set(apiTenants.map((t) => t.id));
+            return { tenants: [...apiTenants, ...s.tenants.filter((t) => !apiIds.has(t.id))] };
           }),
-        }));
-        get().log(by, "tenant.flag", `${value === null ? "Reset" : value ? "Enabled" : "Disabled"} ${feature} override`, id);
-      },
 
-      requestGrant: (g) => {
-        set((s) => ({ grants: [{ ...g, id: `g${Date.now()}`, status: "requested", grantedBy: "" }, ...s.grants] }));
-        get().log(g.requestedBy, "support.grant.request", `Requested ${g.scope === "read_only" ? "read-only" : "configure"} access: ${g.reason}`, g.tenantId);
-      },
+        log: async (_staff, action, detail, tenantId) => {
+          try {
+            await api("audit", "POST", { action, detail, tenantId });
+            await get().load();
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not write the audit entry");
+          }
+        },
 
-      decideGrant: (id, approve, by) => {
-        const g = get().grants.find((x) => x.id === id);
-        set((s) => ({ grants: s.grants.map((x) => (x.id === id ? { ...x, status: approve ? "active" : "denied", grantedBy: by } : x)) }));
-        if (g) get().log(by, approve ? "support.grant.approve" : "support.grant.deny", `${approve ? "Granted" : "Denied"} support access to ${g.requestedBy}`, g.tenantId);
-      },
+        updateTenant: (id, patch, _by, action, detail) => patchTenant(id, patch, action, detail).catch(() => undefined),
 
+<<<<<<< HEAD
       remindGrant: (id, by) => {
         const grant = get().grants.find((x) => x.id === id);
         if (!grant || grant.status !== "requested") return;
@@ -573,37 +675,124 @@ export const usePlatform = create<PlatformState>()(
         }));
         if (g) get().log(by, "support.grant.revoke", `Revoked support access for ${g.requestedBy}`, g.tenantId);
       },
+=======
+        setStage: async (id, stage) => {
+          const t = get().tenants.find((x) => x.id === id);
+          if (!t) return;
+          await patchTenant(id, { stage }, "tenant.stage", `Moved ${t.shortName} to ${STAGES.find((s) => s.key === stage)?.label ?? stage}`).catch(() => undefined);
+        },
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
-      startImpersonation: (grantId, staff) => {
-        const g = get().grants.find((x) => x.id === grantId);
-        if (!g || g.status !== "active") return;
-        set((s) => ({
-          impersonating: { tenantId: g.tenantId, staff, scope: g.scope, until: g.until },
-          sessions: [{ id: `is${Date.now()}`, tenantId: g.tenantId, staff, grantId, startedAt: now(), actions: 0, reason: g.reason }, ...s.sessions],
-        }));
-        get().log(staff, "support.session.start", `Started ${g.scope === "read_only" ? "read-only" : "configure"} session`, g.tenantId);
-      },
+        toggleChecklist: async (id, key) => {
+          const t = get().tenants.find((x) => x.id === id);
+          if (!t) return;
+          const item = t.checklist.find((c) => c.key === key);
+          const checklist = t.checklist.map((c) => (c.key === key ? { ...c, done: !c.done } : c));
+          await patchTenant(id, { checklist }, "tenant.checklist", `${item?.done ? "Reopened" : "Completed"}: ${item?.label ?? key}`).catch(() => undefined);
+        },
 
-      endImpersonation: () => {
-        const imp = get().impersonating;
-        if (!imp) return;
-        set((s) => {
-          const open = s.sessions.findIndex((y) => y.tenantId === imp.tenantId && !y.endedAt);
-          return { impersonating: null, sessions: s.sessions.map((x, i) => (i === open ? { ...x, endedAt: now() } : x)) };
-        });
-        get().log(imp.staff, "support.session.end", "Ended support session", imp.tenantId);
-      },
+        setOverride: async (id, feature, value) => {
+          const t = get().tenants.find((x) => x.id === id);
+          if (!t) return;
+          const overrides = { ...t.overrides };
+          if (value === null) delete overrides[feature];
+          else overrides[feature] = value;
+          await patchTenant(id, { overrides }, "tenant.flag", `${value === null ? "Reset" : value ? "Enabled" : "Disabled"} ${feature} override`).catch(() => undefined);
+        },
 
-      addInvoice: (inv) =>
-        set((s) => {
-          const next = 424 + s.invoices.filter((i) => i.number.startsWith("FE/SUB/26-27/04") && Number(i.number.slice(-4)) >= 424).length;
-          return { invoices: [{ ...inv, id: `si${Date.now()}`, number: `FE/SUB/26-27/${String(next).padStart(4, "0")}` }, ...s.invoices] };
-        }),
+        requestGrant: (g) =>
+          mutate(() => ({}), () => api("grants", "POST", { tenantId: g.tenantId, scope: g.scope, reason: g.reason, from: g.from, until: g.until })).catch(() => undefined),
 
-      setInvoiceStatus: (id, status) =>
-        set((s) => ({ invoices: s.invoices.map((i) => (i.id === id ? { ...i, status, paidOn: status === "paid" ? now().slice(0, 10) : i.paidOn } : i)) })),
-    }),
-    { name: "factory-erp-platform", version: 1 },
+        decideGrant: (id, approve) =>
+          mutate(
+            (s) => ({ grants: s.grants.map((x) => (x.id === id ? { ...x, status: approve ? "active" : "denied" } : x)) }),
+            () => api(`grants/${encodeURIComponent(id)}`, "PATCH", { status: approve ? "active" : "denied" }),
+          ).catch(() => undefined),
+
+        setGrantWindow: (id, from, until) =>
+          mutate(
+            (s) => ({ grants: s.grants.map((x) => (x.id === id ? { ...x, from, until } : x)) }),
+            () => api(`grants/${encodeURIComponent(id)}`, "PATCH", { from, until }),
+          ).catch(() => undefined),
+
+        revokeGrant: (id) => {
+          const g = get().grants.find((x) => x.id === id);
+          return mutate(
+            (s) => ({
+              grants: s.grants.map((x) => (x.id === id ? { ...x, status: "revoked" } : x)),
+              impersonating: s.impersonating && g && s.impersonating.tenantId === g.tenantId ? null : s.impersonating,
+            }),
+            () => api(`grants/${encodeURIComponent(id)}`, "PATCH", { status: "revoked" }),
+          ).catch(() => undefined);
+        },
+
+        startImpersonation: async (grantId, staff) => {
+          const g = get().grants.find((x) => x.id === grantId);
+          if (!g || g.status !== "active") return;
+          try {
+            const session = await api<ImpersonationSession>("sessions", "POST", { grantId });
+            set({ impersonating: { tenantId: g.tenantId, sessionId: session.id, staff: get().me?.name ?? staff, scope: g.scope, until: g.until } });
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not start the support session");
+          } finally {
+            await get().load().catch(() => undefined);
+          }
+        },
+
+        endImpersonation: async () => {
+          const imp = get().impersonating;
+          if (!imp) return;
+          set({ impersonating: null });
+          const open = get().sessions.find((x) => x.id === imp.sessionId) ?? get().sessions.find((x) => x.tenantId === imp.tenantId && !x.endedAt);
+          if (!open) return;
+          try {
+            await api(`sessions/${encodeURIComponent(open.id)}/end`, "POST");
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not end the support session");
+          } finally {
+            await get().load().catch(() => undefined);
+          }
+        },
+
+        addInvoice: (inv) =>
+          mutate(() => ({}), () => api("invoices", "POST", inv)).catch(() => undefined),
+
+        setInvoiceStatus: (id, status) =>
+          mutate(
+            (s) => ({ invoices: s.invoices.map((i) => (i.id === id ? { ...i, status, paidOn: status === "paid" ? now().slice(0, 10) : i.paidOn } : i)) }),
+            () => api(`invoices/${encodeURIComponent(id)}`, "PATCH", { status }),
+          ).catch(() => undefined),
+
+        inviteStaff: (s) => mutate(() => ({}), () => api("staff", "POST", s)),
+
+        setStaffStatus: (id, status) =>
+          mutate(
+            (s) => ({ staff: s.staff.map((x) => (x.id === id ? { ...x, status } : x)) }),
+            () => api(`staff/${encodeURIComponent(id)}`, "PATCH", { status }),
+          ),
+
+        revokeStaffSessions: (id) => mutate(() => ({}), () => api(`staff/${encodeURIComponent(id)}/revoke-sessions`, "POST")),
+
+        addTenantUser: (tenantId, u) => mutate(() => ({}), () => api(`tenants/${encodeURIComponent(tenantId)}/users`, "POST", u)),
+
+        updateTenantUser: (id, patch) =>
+          mutate(
+            (s) => ({ tenantUsers: s.tenantUsers.map((u) => (u.id === id ? { ...u, ...patch } : u)) }),
+            () => api(`users/${encodeURIComponent(id)}`, "PATCH", patch),
+          ),
+
+        setTenantUserPassword: (id, password) => mutate(() => ({}), () => api(`users/${encodeURIComponent(id)}/password`, "POST", { password })),
+
+        setStaffPassword: (id, password) => mutate(() => ({}), () => api(`staff/${encodeURIComponent(id)}/password`, "POST", { password })),
+      };
+    },
+    {
+      name: "factory-erp-platform",
+      // v2: data comes from the platform API; only the active support session is kept locally.
+      version: 2,
+      partialize: (s) => ({ impersonating: s.impersonating }),
+      migrate: () => ({ impersonating: null }) as Partial<PlatformState>,
+    },
   ),
 );
 
@@ -623,5 +812,10 @@ export const mrrOf = (t: Tenant, plans: Record<PlanKey, PlanDef> = PLANS) =>
 
 export const onboardingProgress = (t: Tenant) => Math.round((t.checklist.filter((c) => c.done).length / t.checklist.length) * 100);
 
-/** The super admin signed into the platform console (demo). */
-export const PLATFORM_USER = { name: "Kartik Mahajan", initials: "KM", email: "kartik@factoryerp.in", role: "Super admin" };
+/** The signed-in platform staff member (loaded from the API). */
+export function useMe() {
+  return usePlatform((s) => s.me);
+}
+
+/** Name of the signed-in staff member, for use in event handlers. */
+export const currentStaffName = () => usePlatform.getState().me?.name ?? "Platform staff";

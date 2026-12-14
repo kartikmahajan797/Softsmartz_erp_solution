@@ -7,15 +7,25 @@ import { AlertTriangle, ArrowRight, Building2, CircleDollarSign, Clock, CreditCa
 import { Card } from "@/components/erp/form-view";
 import { PlatformPage } from "@/components/platform/platform-shell";
 import { HealthBadge, KpiCard, STAGE_TONE, TenantAvatar } from "@/components/platform/p1-common";
+<<<<<<< HEAD
 import { mrrOf, PLATFORM_USER, type PlanKey, STAGES, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDateTime, formatINR, formatLakh, TODAY } from "@/lib/utils";
+=======
+import { mrrOf, PLANS, type PlanKey, STAGES, useMe, usePlatform } from "@/lib/store/platform";
+import { cn, daysBetween, formatDateTime, formatINR, formatLakh } from "@/lib/utils";
+import { greeting, NOW, TODAY } from "@/lib/platform-clock";
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
 export default function PlatformOverviewPage() {
   const tenants = usePlatform((s) => s.tenants);
   const invoices = usePlatform((s) => s.invoices);
   const grants = usePlatform((s) => s.grants);
   const audit = usePlatform((s) => s.audit);
+<<<<<<< HEAD
   const plans = usePlatform((s) => s.plans);
+=======
+  const me = useMe();
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
   const mrr = tenants.reduce((a, t) => a + mrrOf(t, plans), 0);
   const active = tenants.filter((t) => t.stage === "live" && t.status !== "suspended");
@@ -61,8 +71,8 @@ export default function PlatformOverviewPage() {
 
   return (
     <PlatformPage
-      title={`Good afternoon, ${PLATFORM_USER.name.split(" ")[0]}`}
-      subtitle={`${tenants.length} tenants on the platform · data as of ${formatDateTime(`${TODAY}T14:10:00`)}`}
+      title={`${greeting()}, ${(me?.name ?? "").split(" ")[0]}`}
+      subtitle={`${tenants.length} tenants on the platform · data as of ${formatDateTime(NOW)}`}
     >
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <KpiCard icon={<CircleDollarSign />} label="MRR" value={formatLakh(mrr)} hint={`ARR ${formatLakh(mrr * 12)}`} />

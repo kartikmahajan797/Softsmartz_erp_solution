@@ -5,7 +5,6 @@ import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Cpu, Plug, RefreshCw, Rows3, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { PlatformPage } from "@/components/platform/platform-shell";
-import { useTenantName } from "@/components/platform/p2-ui";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type ServiceHealth, usePlatform } from "@/lib/store/platform";
@@ -23,25 +22,18 @@ const KINDS: { key: ServiceHealth["kind"]; label: string; icon: React.ReactNode 
   { key: "infra", label: "Infrastructure", icon: <Cpu /> },
 ];
 
-/** Per-tenant GST portal results over the last 24 h (mock aggregate from einvoice_requests). */
-const GSP_BY_TENANT = [
-  { tenantId: "t_03", requests: 412, failed: 16, lastError: "IRP timeout after 30 s (attempt 3)", retrying: 3 },
-  { tenantId: "t_01", requests: 214, failed: 1, lastError: "GSP timeout after 3 attempts", retrying: 1 },
-  { tenantId: "t_02", requests: 98, failed: 0, lastError: "", retrying: 0 },
-  { tenantId: "t_07", requests: 31, failed: 2, lastError: "2150: Duplicate IRN", retrying: 0 },
-  { tenantId: "t_04", requests: 0, failed: 0, lastError: "", retrying: 0 },
-];
-
-const INCIDENTS = [
-  { at: "2026-10-02T09:05:00", title: "IRP latency elevated", status: "monitoring", body: "NIC IRP p95 latency above 20 s. Retries with backoff are succeeding; no data loss.", tone: "warning" as Tone },
-  { at: "2026-09-27T22:40:00", title: "WhatsApp template delivery delayed", status: "resolved", body: "BSP queue backlog for 18 minutes. All reminders delivered by 23:10.", tone: "success" as Tone },
-  { at: "2026-09-18T02:00:00", title: "Scheduled maintenance: PostgreSQL minor upgrade", status: "completed", body: "Multi-AZ failover, 41 s of read-only mode. Offline terminals queued events and synced afterwards.", tone: "neutral" as Tone },
-];
+const TENANT_HEALTH: Record<"healthy" | "at_risk" | "critical", { tone: Tone; label: string }> = {
+  healthy: { tone: "success", label: "Healthy" },
+  at_risk: { tone: "warning", label: "At risk" },
+  critical: { tone: "danger", label: "Critical" },
+};
 
 export default function HealthPage() {
   const health = usePlatform((s) => s.health);
-  const tenantName = useTenantName();
-  const [checkedAt, setCheckedAt] = React.useState("2026-10-02T14:14:00");
+  const tenants = usePlatform((s) => s.tenants);
+  const load = usePlatform((s) => s.load);
+  const [checkedAt, setCheckedAt] = React.useState(() => new Date().toISOString());
+  const [busy, setBusy] = React.useState(false);
 
   const worst: ServiceHealth["status"] = health.some((h) => h.status === "down") ? "down" : health.some((h) => h.status === "degraded") ? "degraded" : "operational";
   const affected = health.filter((h) => h.status !== "operational");
@@ -53,9 +45,18 @@ export default function HealthPage() {
       crumbs={[{ label: "Platform", href: "/platform" }, { label: "System health" }]}
       actions={
         <Button
-          onClick={() => {
-            setCheckedAt("2026-10-02T14:15:00");
-            toast.success("Health checks re-run", { description: `${health.length} services probed` });
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await load();
+              setCheckedAt(new Date().toISOString());
+              toast.success("Health checks re-run", { description: `${usePlatform.getState().health.length} services probed` });
+            } catch (error) {
+              toast.error(error instanceof Error ? error.message : "Health check failed");
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           <RefreshCw /> Re-run checks
@@ -107,69 +108,38 @@ export default function HealthPage() {
         ))}
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.4fr_1fr]">
-        <section className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
-          <header className="border-b border-line px-4 py-3">
-            <h2 className="text-sm font-semibold">e-Invoice / e-way bill by tenant · last 24 h</h2>
-            <p className="mt-0.5 text-xs text-ink-3">Failures retry with exponential backoff; tenants see status on each invoice.</p>
-          </header>
+      <section className="mt-4 overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
+        <header className="border-b border-line px-4 py-3">
+          <h2 className="text-sm font-semibold">Tenant health</h2>
+          <p className="mt-0.5 text-xs text-ink-3">Every provisioned tenant, from the platform database</p>
+        </header>
+        {tenants.length === 0 ? (
+          <p className="px-4 py-6 text-center text-sm text-ink-3">No tenants provisioned yet.</p>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[560px] text-sm">
               <thead>
                 <tr className="bg-surface-2 text-xs text-ink-3">
                   <th className="h-9 px-4 text-left font-semibold">Tenant</th>
-                  <th className="h-9 px-3 text-right font-semibold">Requests</th>
-                  <th className="h-9 px-3 text-right font-semibold">Failed</th>
-                  <th className="h-9 px-3 text-right font-semibold">Success</th>
-                  <th className="h-9 px-4 text-left font-semibold">Last error</th>
+                  <th className="h-9 px-3 text-left font-semibold">Status</th>
+                  <th className="h-9 px-3 text-left font-semibold">Health</th>
+                  <th className="h-9 px-4 text-left font-semibold">Last active</th>
                 </tr>
               </thead>
               <tbody>
-                {GSP_BY_TENANT.map((r) => {
-                  const rate = r.requests ? ((r.requests - r.failed) / r.requests) * 100 : 100;
-                  return (
-                    <tr key={r.tenantId} className="border-t border-line">
-                      <td className="px-4 py-2.5"><Link href={`/platform/tenants/${r.tenantId}`} className="font-medium hover:text-primary-700 hover:underline">{tenantName(r.tenantId)}</Link></td>
-                      <td className="tabular px-3 py-2.5 text-right">{r.requests}</td>
-                      <td className={cn("tabular px-3 py-2.5 text-right", r.failed && "font-semibold text-danger")}>{r.failed}</td>
-                      <td className="px-3 py-2.5 text-right">
-                        <span className={cn("tabular", rate < 97 ? "text-danger" : rate < 99.5 ? "text-warning" : "text-success")}>{r.requests ? `${rate.toFixed(1)}%` : "—"}</span>
-                      </td>
-                      <td className="px-4 py-2.5 text-xs text-ink-2">
-                        {r.lastError || <span className="text-ink-3">—</span>}
-                        {r.retrying > 0 && <Badge tone="warning" dot={false} className="ml-2">{r.retrying} retrying</Badge>}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {tenants.map((t) => (
+                  <tr key={t.id} className="border-t border-line">
+                    <td className="px-4 py-2.5"><Link href={`/platform/tenants/${t.id}`} className="font-medium hover:text-primary-700 hover:underline">{t.shortName}</Link></td>
+                    <td className="px-3 py-2.5 capitalize text-ink-2">{t.status.replace("_", " ")}</td>
+                    <td className="px-3 py-2.5"><Badge tone={TENANT_HEALTH[t.health].tone} dot={false}>{TENANT_HEALTH[t.health].label}</Badge></td>
+                    <td className="px-4 py-2.5 text-ink-2">{t.lastActive ? formatDateTime(t.lastActive) : "—"}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        </section>
-
-        <section className="rounded-xl border border-line bg-surface shadow-xs">
-          <header className="border-b border-line px-4 py-3">
-            <h2 className="text-sm font-semibold">Incidents</h2>
-            <p className="mt-0.5 text-xs text-ink-3">Published to the status page and in-app banner</p>
-          </header>
-          <ol className="relative px-4 py-3">
-            {INCIDENTS.map((i, idx) => (
-              <li key={i.at} className="relative flex gap-3 pb-4 last:pb-0">
-                {idx < INCIDENTS.length - 1 && <span className="absolute top-4 bottom-0 left-[5px] w-px bg-line" aria-hidden />}
-                <span className={cn("relative mt-1.5 size-[11px] shrink-0 rounded-full border-2 border-surface", i.tone === "warning" ? "bg-warning" : i.tone === "success" ? "bg-success" : "bg-ink-3")} />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{i.title}</span>
-                    <Badge tone={i.tone} dot={false}>{i.status}</Badge>
-                  </div>
-                  <div className="text-2xs text-ink-3">{formatDateTime(i.at)}</div>
-                  <p className="mt-1 text-xs text-ink-2">{i.body}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-      </div>
+        )}
+      </section>
     </PlatformPage>
   );
 }

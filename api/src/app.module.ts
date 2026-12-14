@@ -1,0 +1,17 @@
+import { Module } from "@nestjs/common";
+import { ThrottlerModule } from "@nestjs/throttler";
+import { AuthController } from "./auth.controller";
+import { AuthService } from "./auth.service";
+import { Database } from "./database";
+import { PlatformAuditController } from "./platform-audit.controller";
+import { PlatformConsoleController } from "./platform-console.controller";
+import { PlatformUsersController } from "./platform-users.controller";
+import { TenantAuthController } from "./tenant-auth.controller";
+import { PlatformTenantsController } from "./platform-tenants.controller";
+
+@Module({
+  imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 5 }])],
+  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController],
+  providers: [Database, AuthService],
+})
+export class AppModule {}

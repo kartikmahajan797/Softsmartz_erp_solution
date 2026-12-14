@@ -1,6 +1,6 @@
 # Factory ERP — Web UI (MVP)
 
-Front end for the factory-first cloud ERP described in `../test/FactoryERP_MVP_Architecture.md`. It covers every R1 (MVP) module with interactive mock data; there is no backend yet.
+Front end for the factory-first cloud ERP described in `../test/FactoryERP_MVP_Architecture.md`. Most modules use interactive mock data; the platform staff sign-in is connected to the NestJS API.
 
 ## Run
 
@@ -8,6 +8,31 @@ Front end for the factory-first cloud ERP described in `../test/FactoryERP_MVP_A
 npm install
 npm run dev          # http://localhost:3000
 ```
+
+## Platform API (local development)
+
+The staff portal uses a separate NestJS API and PostgreSQL database. From `api/`, copy `.env.example` to `.env`, set matching PostgreSQL credentials, and use a strong admin password (14+ characters). For local development only, `ALLOW_WEAK_LOCAL_ADMIN_PASSWORD=true` allows an 8+ character password and `DISABLE_LOCAL_ADMIN_TOTP=true` enables password-only login. These switches are ignored in production and must never be enabled there.
+
+```bash
+cd ../api
+cp .env.example .env
+docker compose --env-file .env up -d postgres
+npm install
+npm run build
+npm run setup:totp  # optional when local password-only mode is disabled
+npm run db:migrate
+npm run seed:admin
+npm run start:dev
+```
+
+In another terminal, run the web app as above. Sign in at `/platform/login` using `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, and the current code from your authenticator app. For local setup, copy the Base32 secret from `api/.env` into your authenticator app. The web app proxies `/api/*` to the local API. New tenant onboarding and authentication audit events are database-backed; the existing sample tenants, billing, and support records remain demo data.
+
+Platform migration sequence:
+
+1. Staff authentication, TOTP verification, sessions, login/logout audit, and tenant onboarding (implemented).
+2. Move sample tenants to PostgreSQL and connect tenant lifecycle updates.
+3. Connect subscription billing, plans, support access, staff, and system health APIs.
+4. Replace remaining browser-persisted platform mock state with API-backed queries and mutations.
 
 Useful entry points:
 

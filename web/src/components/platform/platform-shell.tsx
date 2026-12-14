@@ -18,11 +18,13 @@ import {
   ShieldCheck,
   Sparkles,
   UserCog,
+  Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
-import { PLATFORM_USER, usePlatform } from "@/lib/store/platform";
+import { STAFF_ROLE_LABEL, usePlatform } from "@/lib/store/platform";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 export const PLATFORM_NAV: { href: string; label: string; icon: React.ComponentType<{ className?: string }>; group?: string }[] = [
   { href: "/platform", label: "Overview", icon: LayoutDashboard, group: "Business" },
@@ -32,7 +34,8 @@ export const PLATFORM_NAV: { href: string; label: string; icon: React.ComponentT
   { href: "/platform/plans", label: "Plans & features", icon: Sparkles, group: "Product" },
   { href: "/platform/support", label: "Support access", icon: LifeBuoy, group: "Operations" },
   { href: "/platform/health", label: "System health", icon: Activity },
-  { href: "/platform/staff", label: "Platform staff", icon: UserCog, group: "Security" },
+  { href: "/platform/users", label: "User management", icon: Users, group: "Security" },
+  { href: "/platform/staff", label: "Platform staff", icon: UserCog },
   { href: "/platform/audit", label: "Platform audit log", icon: ScrollText },
 ];
 
@@ -56,8 +59,62 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
+  const [identity, setIdentity] = React.useState<{ name: string; email: string; role: string } | null>(null);
+  const [authReady, setAuthReady] = React.useState(false);
+  const [apiError, setApiError] = React.useState(false);
   const pendingGrants = usePlatform((s) => s.grants.filter((g) => g.status === "requested").length);
   const isActive = (href: string) => (href === "/platform" ? pathname === href : pathname.startsWith(href));
+
+  React.useEffect(() => {
+    let active = true;
+    fetch("/api/v1/auth/me")
+      .then(async (response) => {
+        if (response.status === 401) {
+          router.replace("/platform/login");
+          return null;
+        }
+        if (!response.ok) throw new Error("Platform authentication service is unavailable");
+        const result = await response.json();
+        await usePlatform.getState().load();
+        return result;
+      })
+      .then((result) => {
+        if (!active) return;
+        if (result?.user) setIdentity(result.user);
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setApiError(true);
+        setAuthReady(true);
+      });
+    return () => { active = false; };
+  }, [router]);
+
+  const signOut = async () => {
+    try {
+      const response = await fetch("/api/v1/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Sign-out failed");
+      router.replace("/platform/login");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not sign out");
+    }
+  };
+
+  if (!authReady) return <div className="min-h-screen bg-surface" aria-busy="true" />;
+  if (apiError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-surface px-6">
+        <div className="max-w-md rounded-xl border border-line bg-white p-6 text-center shadow-sm">
+          <h1 className="text-lg font-semibold">Platform API unavailable</h1>
+          <p className="mt-2 text-sm text-ink-3">Start the API and database, then sign in again.</p>
+          <Link href="/platform/login" className="mt-4 inline-block text-sm font-medium text-primary-700 hover:underline">Return to staff sign-in</Link>
+        </div>
+      </main>
+    );
+  }
+
+  const user = identity ?? { name: "", email: "", role: "" };
 
   return (
     <div className="min-h-full">
@@ -126,21 +183,25 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
             <Menu>
               <MenuTrigger asChild>
                 <button className="flex h-9 items-center gap-2 rounded-md px-1.5 hover:bg-surface-3">
-                  <span className="flex size-7 items-center justify-center rounded-full bg-[#0b1216] text-2xs font-semibold text-[#f5b971]">{PLATFORM_USER.initials}</span>
+                  <span className="flex size-7 items-center justify-center rounded-full bg-[#0b1216] text-2xs font-semibold text-[#f5b971]">{user.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</span>
                   <span className="hidden text-left leading-tight sm:block">
-                    <span className="block text-sm font-medium">{PLATFORM_USER.name}</span>
-                    <span className="block text-2xs text-ink-3">{PLATFORM_USER.role}</span>
+                    <span className="block text-sm font-medium">{user.name}</span>
+                    <span className="block text-2xs text-ink-3">{STAFF_ROLE_LABEL[user.role as keyof typeof STAFF_ROLE_LABEL] ?? user.role}</span>
                   </span>
                 </button>
               </MenuTrigger>
               <MenuContent className="w-64">
                 <div className="px-2 py-2">
-                  <div className="text-sm font-medium">{PLATFORM_USER.name}</div>
-                  <div className="text-xs text-ink-3">{PLATFORM_USER.email}</div>
+                  <div className="text-sm font-medium">{user.name}</div>
+                  <div className="text-xs text-ink-3">{user.email}</div>
                 </div>
                 <MenuSeparator />
                 <MenuItem icon={<ExternalLink />} onSelect={() => router.push("/dashboard")}>Open tenant app (demo)</MenuItem>
+<<<<<<< HEAD
                 <MenuItem icon={<LogOut />} onSelect={() => router.push("/platform/login")}>Sign out (demo)</MenuItem>
+=======
+                <MenuItem icon={<LogOut />} onSelect={() => void signOut()}>Sign out</MenuItem>
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
               </MenuContent>
             </Menu>
           </div>

@@ -68,7 +68,7 @@ export default function SupportAccessPage() {
     if (!approving) return;
     const from = new Date();
     const until = new Date(from.getTime() + hours * 36e5);
-    usePlatform.setState((s) => ({ grants: s.grants.map((g) => (g.id === approving.id ? { ...g, from: iso(from), until: iso(until) } : g)) }));
+    void usePlatform.getState().setGrantWindow(approving.id, iso(from), iso(until));
     decide(approving.id, true, role.user);
     toast.success(`Access granted to ${approving.requestedBy}`, { description: `${approving.scope === "read_only" ? "Read-only" : "Configure"} · ends ${formatDateTime(iso(until))}` });
     setApproveId(null);

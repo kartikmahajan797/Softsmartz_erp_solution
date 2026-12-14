@@ -23,12 +23,12 @@ export interface RoleDef {
 export const ROLES: Record<RoleKey, RoleDef> = {
   owner: {
     key: "owner", label: "Owner / Admin", user: "Rajesh Agarwal", initials: "RA", email: "rajesh@shaktiprecision.in",
-    modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "finance", "reports", "approvals", "admin", "settings", "platform"],
+    modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "finance", "reports", "ai", "approvals", "admin", "settings", "platform"],
     seesCost: true, approves: true,
   },
   manager: {
     key: "manager", label: "Plant manager", user: "Arjun Mehta", initials: "AM", email: "arjunmehta.shakti@gmail.com",
-    modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "reports", "approvals"],
+    modules: ["dashboard", "sales", "purchase", "inventory", "manufacturing", "jobwork", "hr", "reports", "ai", "approvals"],
     seesCost: true, approves: true,
   },
   production: {
@@ -43,12 +43,12 @@ export const ROLES: Record<RoleKey, RoleDef> = {
   },
   accountant: {
     key: "accountant", label: "Accountant", user: "Meera Iyer", initials: "MI", email: "meera@shaktiprecision.in",
-    modules: ["dashboard", "finance", "sales", "purchase", "jobwork", "hr", "reports", "approvals"],
+    modules: ["dashboard", "finance", "sales", "purchase", "jobwork", "hr", "reports", "ai", "approvals"],
     seesCost: true, approves: true,
   },
   sales: {
     key: "sales", label: "Sales & purchase", user: "Neha Kulkarni", initials: "NK", email: "neha@shaktiprecision.in",
-    modules: ["dashboard", "sales", "purchase", "inventory", "reports"],
+    modules: ["dashboard", "sales", "purchase", "inventory", "reports", "ai"],
     seesCost: false, approves: false,
   },
 };

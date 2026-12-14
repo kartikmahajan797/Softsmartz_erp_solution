@@ -12,11 +12,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Select, Textarea } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
-import { PLATFORM_USER, type SupportGrant, usePlatform } from "@/lib/store/platform";
+import { currentStaffName, type SupportGrant, usePlatform } from "@/lib/store/platform";
 import { cn, formatDateTime } from "@/lib/utils";
+import { localDateTime, NOW } from "@/lib/platform-clock";
 
-/** Demo clock aligned with the app's TODAY. */
-const NOW = "2026-10-02T14:15:00";
 
 const minutesBetween = (a: string, b: string) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 60000));
 const fmtDuration = (min: number) => (min >= 60 * 24 ? `${Math.floor(min / 1440)}d ${Math.floor((min % 1440) / 60)}h` : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`);
@@ -49,7 +48,7 @@ export default function SupportAccessPage() {
   const actions30 = sessions.reduce((a, s) => a + s.actions, 0);
 
   const openSession = (g: SupportGrant) => {
-    start(g.id, PLATFORM_USER.name);
+    start(g.id, currentStaffName());
     toast.success(`Support session started in ${tenantName(g.tenantId)}`, { description: `${g.scope === "read_only" ? "Read-only" : "Configure"} access until ${formatDateTime(g.until)} · every action is audited` });
     router.push("/dashboard");
   };
@@ -122,7 +121,7 @@ export default function SupportAccessPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-3">ends in {fmtDuration(minutesBetween(NOW, g.until))}</span>
                 <Button size="sm" variant="primary" onClick={() => openSession(g)}><LogIn /> Open session</Button>
-                <Button size="sm" variant="danger" onClick={() => { revoke(g.id, PLATFORM_USER.name); toast(`Grant for ${tenantName(g.tenantId)} revoked`); }}><XCircle /> Revoke</Button>
+                <Button size="sm" variant="danger" onClick={() => { revoke(g.id, currentStaffName()); toast(`Grant for ${tenantName(g.tenantId)} revoked`); }}><XCircle /> Revoke</Button>
               </div>
             )}
           />
@@ -235,8 +234,8 @@ function RequestDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     setErrors(e);
     if (Object.keys(e).length) return;
     const ms = DURATIONS.find((d) => d.key === duration)!.ms;
-    const until = new Date(Date.parse(NOW) + ms).toISOString().slice(0, 19);
-    request({ tenantId, scope, reason: reason.trim(), from: NOW, until, requestedBy: PLATFORM_USER.name });
+    const until = localDateTime(new Date(Date.parse(NOW) + ms));
+    request({ tenantId, scope, reason: reason.trim(), from: NOW, until, requestedBy: currentStaffName() });
     const t = tenants.find((x) => x.id === tenantId)!;
     toast.success("Access requested", { description: `${t.owner.name} gets an approval request in-app and on WhatsApp` });
     onOpenChange(false);

@@ -171,6 +171,7 @@ export function Header({
             <MenuItem
               icon={<LogOut />}
               onSelect={() => {
+                void fetch("/api/v1/tenant-auth/logout", { method: "POST" }).catch(() => undefined);
                 signOut();
                 router.push("/login");
               }}

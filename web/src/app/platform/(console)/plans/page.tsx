@@ -10,7 +10,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
+<<<<<<< HEAD
 import { FEATURES, mrrOf, planPrice, type PlanKey, type PlanDef, PLATFORM_USER, usePlatform } from "@/lib/store/platform";
+=======
+import { FEATURES, mrrOf, planPrice, type PlanKey, PLANS, currentStaffName, usePlatform } from "@/lib/store/platform";
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 import { cn, formatINR0, formatLakh, formatNum } from "@/lib/utils";
 
 const KEYS: PlanKey[] = ["starter", "growth", "pro"];
@@ -168,7 +172,7 @@ export default function PlansPage() {
                 <Button
                   size="sm"
                   onClick={() => {
-                    setOverride(t.id, feature, null, PLATFORM_USER.name);
+                    setOverride(t.id, feature, null, currentStaffName());
                     toast.success(`${featureLabel(feature)} reset for ${t.shortName}`);
                   }}
                 >
@@ -224,11 +228,19 @@ function EditPlanDialog({
             variant="primary"
             onClick={() => {
               const n = Number(price);
+<<<<<<< HEAD
               if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
                 setError("Enter a whole-rupee monthly price greater than zero.");
                 return;
               }
               onSave(plan!, Math.round(n), features);
+=======
+              if (!(n > 0)) return toast.error("Enter a valid monthly price");
+              log(currentStaffName(), "plan.price", `${p!.name}: ${formatINR0(p!.monthly)} → ${formatINR0(n)} / month (${effective === "now" ? "new signups now" : "next renewal"})`);
+              toast.success("Price change scheduled for next renewal", { description: `${p!.name} · ${formatINR0(n)} / month + GST` });
+              onClose();
+              setPrice("");
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
             }}
           >
             Save plan

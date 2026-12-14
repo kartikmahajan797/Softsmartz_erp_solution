@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Logo } from "@/components/shell/sidebar";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input } from "@/components/ui/form";
-import { findAccount, ROLES, useApp } from "@/lib/store/app";
+import { findAccount, type RoleKey, ROLES, useApp } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
 
 const T = {
@@ -68,8 +68,28 @@ export default function LoginPage() {
     setErrors(err);
     if (Object.keys(err).length) return;
     setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
+    void (async () => {
+      try {
+        // Tenant users whose passwords are set from the super-admin console (User management).
+        const response = await fetch("/api/v1/tenant-auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        if (response.ok) {
+          const result = (await response.json()) as { user: { name: string; role: RoleKey }; tenant: { shortName: string } };
+          const role = result.user.role in ROLES ? result.user.role : "owner";
+          signIn(role);
+          toast.success(`Welcome, ${result.user.name.split(" ")[0]}`, { description: `${result.tenant.shortName} · ${ROLES[role].label}` });
+          router.push("/dashboard");
+          return;
+        }
+        if (response.status !== 401) throw new Error("Sign-in service is unavailable");
+      } catch {
+        // API not reachable: fall through to the demo accounts below.
+      } finally {
+        setLoading(false);
+      }
       const acc = findAccount(email);
       if (!acc || acc.password !== password) {
         setErrors({ password: "Incorrect email or password" });
@@ -78,7 +98,7 @@ export default function LoginPage() {
       signIn(acc.role);
       toast.success(`Welcome, ${ROLES[acc.role].user.split(" ")[0]}`, { description: `Signed in as ${ROLES[acc.role].label}` });
       router.push("/dashboard");
-    }, 700);
+    })();
   };
 
   return (

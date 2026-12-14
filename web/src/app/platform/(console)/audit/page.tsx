@@ -9,20 +9,38 @@ import { Avatar, downloadCsv, StatCard, useTenantName } from "@/components/platf
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/form";
-import { usePlatform } from "@/lib/store/platform";
+import { type PlatformAudit, usePlatform } from "@/lib/store/platform";
 import { formatDateTime } from "@/lib/utils";
 
 const AREA_TONE: Record<string, Tone> = { tenant: "brand", support: "warning", billing: "progress", plan: "info", staff: "neutral" };
 const area = (action: string) => action.split(".")[0];
 
 export default function PlatformAuditPage() {
-  const audit = usePlatform((s) => s.audit);
   const tenants = usePlatform((s) => s.tenants);
   const tenantName = useTenantName();
+  const [audit, setAudit] = React.useState<PlatformAudit[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
   const [q, setQ] = React.useState("");
   const [staff, setStaff] = React.useState("");
   const [areaF, setAreaF] = React.useState("");
   const [tenant, setTenant] = React.useState("");
+
+  React.useEffect(() => {
+    let active = true;
+    fetch("/api/v1/platform/audit")
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Could not load platform audit events");
+        return result as PlatformAudit[];
+      })
+      .then((events) => { if (active) setAudit(events); })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Could not load platform audit events");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   const staffList = [...new Set(audit.map((a) => a.staff))].sort();
   const areas = [...new Set(audit.map((a) => area(a.action)))].sort();
@@ -37,7 +55,7 @@ export default function PlatformAuditPage() {
     );
   });
 
-  const today = audit.filter((a) => a.at.startsWith("2026-10-02")).length;
+  const today = audit.filter((a) => a.at.slice(0, 10) === new Date().toISOString().slice(0, 10)).length;
   const supportEvents = audit.filter((a) => a.action.startsWith("support.")).length;
 
   return (
@@ -57,12 +75,13 @@ export default function PlatformAuditPage() {
       }
     >
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatCard label="Entries" value={audit.length} hint="All time (demo)" />
-        <StatCard label="Today" value={today} hint="02-Oct-2026" />
+        <StatCard label="Entries" value={audit.length} hint="Latest 500 events" />
+        <StatCard label="Today" value={today} hint={new Date().toLocaleDateString("en-IN")} />
         <StatCard label="Support events" value={supportEvents} hint="Requests, sessions, revocations" tone="warning" />
-        <StatCard label="Integrity" value={<span className="flex items-center gap-1.5 text-success"><ShieldCheck className="size-5" /> Verified</span>} hint="Hash chain checked 02:00 IST" />
+        <StatCard label="Source" value={<span className="flex items-center gap-1.5 text-success"><ShieldCheck className="size-5" /> API</span>} hint="Persisted in PostgreSQL" />
       </div>
 
+      {error && <p role="alert" className="mb-3 rounded-md border border-danger/30 bg-danger-bg px-3 py-2 text-sm text-danger">{error}</p>}
       <section className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2.5">
           <div className="relative w-full sm:w-72">
@@ -83,8 +102,10 @@ export default function PlatformAuditPage() {
           </Select>
           <span className="ml-auto text-xs text-ink-3">{rows.length} entries</span>
         </div>
-        {rows.length === 0 ? (
-          <div className="px-5 py-14 text-center text-sm text-ink-3">No entries match these filters.</div>
+        {loading ? (
+          <div className="px-5 py-14 text-center text-sm text-ink-3">Loading audit events…</div>
+        ) : rows.length === 0 ? (
+          <div className="px-5 py-14 text-center text-sm text-ink-3">{error ? "Audit events could not be loaded." : "No entries match these filters."}</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-sm">

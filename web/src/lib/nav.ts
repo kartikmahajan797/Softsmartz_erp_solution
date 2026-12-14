@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Bot,
   Boxes,
   CheckCheck,
   Factory,
@@ -131,6 +132,20 @@ export const NAV: NavModule[] = [
     children: [
       { label: "All reports", href: "/reports" },
       { label: "Order profitability", href: "/reports/profitability" },
+    ],
+  },
+  {
+    key: "ai", label: "AI Agents", icon: Bot, tile: "bg-[#4f46e5]", href: "/ai",
+    description: "Voice agents for enquiries and customer calls, and ERP automation agents",
+    children: [
+      { label: "Overview", href: "/ai", group: "AI agents" },
+      { label: "Agents", href: "/ai/agents" },
+      { label: "Task approvals", href: "/ai/tasks" },
+      { label: "Call log", href: "/ai/calls", group: "Calling" },
+      { label: "Enquiry inbox", href: "/ai/enquiries" },
+      { label: "Call campaigns", href: "/ai/campaigns" },
+      { label: "Automations", href: "/ai/automations", group: "Automation" },
+      { label: "AI settings", href: "/ai/settings" },
     ],
   },
   {

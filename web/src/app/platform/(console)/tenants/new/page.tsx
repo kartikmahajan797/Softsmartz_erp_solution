@@ -21,21 +21,27 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { PlatformPage } from "@/components/platform/platform-shell";
+import { PasswordInput } from "@/components/platform/password-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
-import {
+import { passwordProblem,
   FEATURES,
   type IndustryTemplate,
   type NewTenantInput,
   type PlanKey,
+<<<<<<< HEAD
+=======
+  isPlatformTenant,
+  PLANS,
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   planPrice,
-  PLATFORM_USER,
   type Tenant,
   TEMPLATES,
   usePlatform,
 } from "@/lib/store/platform";
-import { cn, formatDate, formatINR0, TODAY } from "@/lib/utils";
+import { cn, formatDate, formatINR0 } from "@/lib/utils";
+import { addDays, TODAY } from "@/lib/platform-clock";
 
 const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
@@ -71,13 +77,7 @@ const STEPS = [
   { key: "review", label: "Review & create", desc: "Save demo tenant", icon: Rocket },
 ] as const;
 
-const addDays = (iso: string, n: number) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
-
-type Form = NewTenantInput & { stateCode: string; feeChoice: string; customFee: string; notes: string };
+type Form = NewTenantInput & { stateCode: string; feeChoice: string; customFee: string; notes: string; ownerPassword: string };
 
 const initial: Form = {
   name: "", shortName: "", gstin: "", city: "", state: "Maharashtra", stateCode: "27", turnoverBand: "₹5-50 Cr",
@@ -85,20 +85,19 @@ const initial: Form = {
   address: { line1: "", line2: "", postalCode: "" },
   template: "cnc_job_shop", plan: "growth", cycle: "annual",
   owner: { name: "", email: "", phone: "" },
-  onboardingManager: "Pooja Nair", onboardingFee: 50000, feeChoice: "50000", customFee: "",
-  goLiveTarget: addDays(TODAY, 14), sandbox: true, notes: "",
+  onboardingManager: "", onboardingFee: 50000, feeChoice: "50000", customFee: "",
+  goLiveTarget: addDays(TODAY, 14), sandbox: true, notes: "", ownerPassword: "",
 };
 
 export default function OnboardTenantPage() {
   const router = useRouter();
-  const createTenant = usePlatform((s) => s.createTenant);
   const tenants = usePlatform((s) => s.tenants);
   const plans = usePlatform((s) => s.plans);
   const staff = usePlatform((s) => s.staff);
   const managers = staff.filter((s) => s.status === "active" && (s.role === "onboarding" || s.role === "super_admin"));
 
   const [step, setStep] = React.useState(0);
-  const [f, setF] = React.useState<Form>(initial);
+  const [f, setF] = React.useState<Form>(() => ({ ...initial, onboardingManager: managers[0]?.name ?? "" }));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [created, setCreated] = React.useState<Tenant | null>(null);
 
@@ -129,6 +128,10 @@ export default function OnboardTenantPage() {
       if (!f.owner.name.trim()) e.ownerName = "Required";
       if (!EMAIL_RE.test(f.owner.email)) e.ownerEmail = "Enter a valid email";
       if (!PHONE_RE.test(f.owner.phone)) e.ownerPhone = "Enter a valid mobile number";
+      if (f.ownerPassword) {
+        const problem = passwordProblem(f.ownerPassword);
+        if (problem) e.ownerPassword = problem;
+      }
     }
     if (i === 4) {
       if (!f.goLiveTarget || f.goLiveTarget < TODAY) e.goLive = "Pick a date from today onward";
@@ -148,6 +151,7 @@ export default function OnboardTenantPage() {
     setStep(i);
   };
 
+<<<<<<< HEAD
   const createDemoTenant = () => {
     for (let k = 0; k < 5; k++) if (!validate(k)) return setStep(k);
     const t = createTenant(
@@ -164,9 +168,44 @@ export default function OnboardTenantPage() {
     if (f.notes.trim()) usePlatform.getState().updateTenant(t.id, { notes: f.notes.trim() }, PLATFORM_USER.name, "tenant.note", "Added onboarding notes");
     setCreated(t);
     toast.success(`${t.shortName} added to the demo console`, { description: "Activation invite link is ready; no email or backend request was sent." });
+=======
+  const provision = async () => {
+    for (let k = 0; k < 5; k++) if (!validate(k)) return setStep(k);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/v1/platform/tenants", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: f.name.trim(), shortName: f.shortName.trim(), gstin: f.gstin, city: f.city.trim(), state: f.state, turnoverBand: f.turnoverBand,
+          template: f.template, plan: f.plan, cycle: f.cycle, owner: { name: f.owner.name.trim(), email: f.owner.email.trim(), phone: f.owner.phone.trim() },
+          onboardingManager: f.onboardingManager, onboardingFee: fee, goLiveTarget: f.goLiveTarget, sandbox: f.sandbox, notes: f.notes.trim(), ownerPassword: f.ownerPassword || undefined,
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = typeof result === "object" && result !== null && "message" in result && typeof result.message === "string"
+          ? result.message
+          : "Could not provision tenant";
+        throw new Error(message);
+      }
+      if (!isPlatformTenant(result)) {
+        throw new Error("Platform API returned an invalid tenant record");
+      }
+      const t = result;
+      usePlatform.getState().mergeApiTenants([t]);
+      void usePlatform.getState().load().catch(() => undefined);
+      setCreated(t);
+      toast.success(`${t.shortName} provisioned`, { description: `Invite emailed to ${t.owner.email}` });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not provision tenant");
+    } finally {
+      setBusy(false);
+    }
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   };
 
-  if (created) return <Success t={created} onAnother={() => { setCreated(null); setF(initial); setStep(0); }} onOpen={() => router.push(`/platform/tenants/${created.id}`)} />;
+  if (created) return <Success t={created} onAnother={() => { setCreated(null); setF({ ...initial, onboardingManager: managers[0]?.name ?? "" }); setStep(0); }} onOpen={() => router.push(`/platform/tenants/${created.id}`)} />;
 
   const pct = Math.round((step / (STEPS.length - 1)) * 100);
 
@@ -384,6 +423,10 @@ export default function OnboardTenantPage() {
                   <Field layout="vertical" label="Work email" required error={errors.ownerEmail} className="md:col-span-2" htmlFor="oe">
                     <Input id="oe" type="email" aria-invalid={!!errors.ownerEmail} value={f.owner.email} placeholder="owner@company.in" onChange={(e) => setOwner("email", e.target.value)} />
                   </Field>
+                  <Field layout="vertical" label="Tenant super admin password" error={errors.ownerPassword} className="md:col-span-2" htmlFor="opw"
+                    hint="The owner signs in to the ERP with this email and password. Optional — you can set it later in User management.">
+                    <PasswordInput id="opw" value={f.ownerPassword} onChange={(v) => set("ownerPassword", v)} invalid={!!errors.ownerPassword} />
+                  </Field>
                 </div>
                 <div className="grid gap-3 md:grid-cols-3">
                   {[
@@ -420,10 +463,17 @@ export default function OnboardTenantPage() {
             {step === 5 && (
               <div className="space-y-4">
                 <div className="grid gap-3 md:grid-cols-2">
+<<<<<<< HEAD
                   <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state} ${f.address.postalCode}`], ["Address", `${f.address.line1}${f.address.line2 ? `, ${f.address.line2}` : ""}`], ["Company contact", `${f.companyContact.name} · ${f.companyContact.email}`], ["Contact phone", f.companyContact.phone], ["Turnover", f.turnoverBand]]} />
                   <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${plans[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle, plans))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
                   <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox request", f.sandbox ? "Flagged for demo" : "No"]]} />
                   <ReviewBlock title="Owner & team" onEdit={() => setStep(3)} rows={[["Owner", f.owner.name], ["Email", f.owner.email], ["Mobile", f.owner.phone], ["Manager", f.onboardingManager], ["Go-live target", formatDate(f.goLiveTarget)]]} />
+=======
+                  <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state}`], ["Turnover", f.turnoverBand]]} />
+                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${PLANS[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
+                  <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox", f.sandbox ? "Yes" : "No"]]} />
+                  <ReviewBlock title="Owner & team" onEdit={() => setStep(3)} rows={[["Owner", f.owner.name], ["Email", f.owner.email], ["Mobile", f.owner.phone], ["Super admin password", f.ownerPassword ? "Set" : "Set later"], ["Manager", f.onboardingManager], ["Go-live target", formatDate(f.goLiveTarget)]]} />
+>>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
                 </div>
                 <div className="rounded-lg border border-info/20 bg-info-bg px-4 py-3 text-sm">
                   <div className="font-medium text-ink">Provisioning will:</div>

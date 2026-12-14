@@ -5,11 +5,12 @@ import { Check, KeyRound, Minus, MoreHorizontal, ShieldCheck, Smartphone, UserPl
 import { toast } from "sonner";
 import { PlatformPage } from "@/components/platform/platform-shell";
 import { Avatar, StatCard } from "@/components/platform/p2-ui";
+import { SetPasswordDialog } from "@/components/platform/password-dialog";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
-import { type PlatformStaff, PLATFORM_USER, STAFF_ROLE_LABEL, usePlatform } from "@/lib/store/platform";
+import { type PlatformStaff, STAFF_ROLE_LABEL, useMe, usePlatform } from "@/lib/store/platform";
 import { cn, formatDateTime } from "@/lib/utils";
 
 type Role = PlatformStaff["role"];
@@ -30,18 +31,16 @@ const PERMS: { key: string; label: string; roles: Role[] }[] = [
   { key: "audit.read", label: "Read platform audit log", roles: ["super_admin", "support", "billing", "onboarding"] },
 ];
 
-interface StaffRow extends PlatformStaff {
-  invited?: boolean;
-}
 
 export default function StaffPage() {
-  const seed = usePlatform((s) => s.staff);
-  const log = usePlatform((s) => s.log);
-  const [extra, setExtra] = React.useState<StaffRow[]>([]);
-  const [disabled, setDisabled] = React.useState<string[]>([]);
+  const rows = usePlatform((s) => s.staff);
+  const me = useMe();
+  const setStaffStatus = usePlatform((s) => s.setStaffStatus);
+  const revokeStaffSessions = usePlatform((s) => s.revokeStaffSessions);
+  const inviteStaff = usePlatform((s) => s.inviteStaff);
+  const setStaffPassword = usePlatform((s) => s.setStaffPassword);
   const [open, setOpen] = React.useState(false);
-
-  const rows: StaffRow[] = [...seed, ...extra].map((s) => (disabled.includes(s.id) ? { ...s, status: "disabled" as const } : s));
+  const [pwFor, setPwFor] = React.useState<PlatformStaff | null>(null);
   const active = rows.filter((r) => r.status === "active");
 
   return (
@@ -70,14 +69,14 @@ export default function StaffPage() {
             </thead>
             <tbody>
               {rows.map((s) => {
-                const me = s.email === PLATFORM_USER.email;
+                const isMe = s.id === me?.id;
                 return (
                   <tr key={s.id} className={cn("border-b border-line last:border-b-0", s.status === "disabled" && "opacity-55")}>
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2.5">
                         <Avatar name={s.name} className={s.role === "super_admin" ? "bg-[#0b1216] text-[#f5b971]" : undefined} />
                         <div className="leading-tight">
-                          <div className="font-medium">{s.name} {me && <span className="text-xs font-normal text-ink-3">(you)</span>}</div>
+                          <div className="font-medium">{s.name} {isMe && <span className="text-xs font-normal text-ink-3">(you)</span>}</div>
                           <div className="text-xs text-ink-3">{s.email}</div>
                         </div>
                       </div>
@@ -95,23 +94,23 @@ export default function StaffPage() {
                     </td>
                     <td className="px-4 py-2.5 text-ink-2">{s.invited ? "—" : formatDateTime(s.lastActive)}</td>
                     <td className="px-4 py-2.5">
-                      {s.invited ? <Badge tone="warning">Invited</Badge> : s.status === "active" ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Disabled</Badge>}
+                      {s.invited ? <Badge tone="warning">{s.hasPassword ? "Invited" : "Invited · no password"}</Badge> : s.status === "active" ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Disabled</Badge>}
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <Menu>
                         <MenuTrigger asChild>
-                          <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${s.name}`} disabled={me}><MoreHorizontal /></Button>
+                          <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${s.name}`} disabled={isMe}><MoreHorizontal /></Button>
                         </MenuTrigger>
                         <MenuContent className="w-52">
-                          <MenuItem onSelect={() => toast.success("Sessions revoked", { description: `${s.name} must sign in again` })}>Revoke sessions</MenuItem>
+                          <MenuItem onSelect={() => setPwFor(s)}>{s.hasPassword ? "Reset password" : "Set password"}</MenuItem>
+                          <MenuItem onSelect={() => { revokeStaffSessions(s.id).then(() => toast.success("Sessions revoked", { description: `${s.name} must sign in again` }), () => undefined); }}>Revoke sessions</MenuItem>
                           <MenuItem onSelect={() => toast.success("2FA reset link sent", { description: s.email })}>Reset two-factor</MenuItem>
                           <MenuSeparator />
                           <MenuItem
                             danger={s.status === "active"}
                             onSelect={() => {
-                              setDisabled((d) => (d.includes(s.id) ? d.filter((x) => x !== s.id) : [...d, s.id]));
-                              log(PLATFORM_USER.name, s.status === "active" ? "staff.disable" : "staff.enable", `${s.status === "active" ? "Disabled" : "Re-enabled"} ${s.name}`);
-                              toast(s.status === "active" ? `${s.name} disabled` : `${s.name} re-enabled`);
+                              const next = s.status === "active" ? "disabled" : "active";
+                              setStaffStatus(s.id, next).then(() => toast(next === "disabled" ? `${s.name} disabled` : `${s.name} re-enabled`), () => undefined);
                             }}
                           >
                             {s.status === "active" ? "Disable account" : "Re-enable account"}
@@ -162,20 +161,25 @@ export default function StaffPage() {
         </div>
       </section>
 
+      <SetPasswordDialog
+        open={!!pwFor}
+        onOpenChange={(o) => { if (!o) setPwFor(null); }}
+        name={pwFor?.name ?? ""}
+        context="Platform staff sign in at /platform/login. Only super admins can sign in today."
+        onSave={(p) => setStaffPassword(pwFor!.id, p)}
+      />
+
       <InviteDialog
         open={open}
         onOpenChange={setOpen}
         existing={rows.map((r) => r.email.toLowerCase())}
-        onInvite={(row) => {
-          setExtra((e) => [...e, row]);
-          log(PLATFORM_USER.name, "staff.invite", `Invited ${row.name} as ${STAFF_ROLE_LABEL[row.role]}`);
-        }}
+        onInvite={(row) => inviteStaff(row)}
       />
     </PlatformPage>
   );
 }
 
-function InviteDialog({ open, onOpenChange, existing, onInvite }: { open: boolean; onOpenChange: (o: boolean) => void; existing: string[]; onInvite: (r: StaffRow) => void }) {
+function InviteDialog({ open, onOpenChange, existing, onInvite }: { open: boolean; onOpenChange: (o: boolean) => void; existing: string[]; onInvite: (r: { name: string; email: string; role: Role }) => Promise<void> }) {
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [role, setRole] = React.useState<Role>("support");
@@ -189,10 +193,11 @@ function InviteDialog({ open, onOpenChange, existing, onInvite }: { open: boolea
     else if (existing.includes(email.trim().toLowerCase())) e.email = "This person is already on the team";
     setErrors(e);
     if (Object.keys(e).length) return;
-    onInvite({ id: `ps${Date.now()}`, name: name.trim(), email: email.trim().toLowerCase(), role, twoFactor: role === "super_admin" ? "hardware_key" : "totp", lastActive: "", status: "active", invited: true });
+    onInvite({ name: name.trim(), email: email.trim().toLowerCase(), role }).then(() => {
     toast.success(`Invite sent to ${email.trim()}`, { description: role === "super_admin" ? "They must enrol a hardware security key on first sign-in" : "SSO sign-in + authenticator app" });
     onOpenChange(false);
     reset();
+    }, () => undefined);
   };
 
   return (
