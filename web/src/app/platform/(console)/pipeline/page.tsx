@@ -9,14 +9,9 @@ import { StatCard } from "@/components/platform/p2-ui";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/form";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from "@/components/ui/overlay";
-<<<<<<< HEAD
-import { onboardingProgress, PLATFORM_USER, STAGES, TEMPLATES, type Tenant, type TenantStage, usePlatform } from "@/lib/store/platform";
-import { cn, daysBetween, formatDate, TODAY } from "@/lib/utils";
-=======
-import { onboardingProgress, PLANS, currentStaffName, STAGES, TEMPLATES, type Tenant, type TenantStage, usePlatform } from "@/lib/store/platform";
+import { onboardingProgress, currentStaffName, STAGES, TEMPLATES, type Tenant, type TenantStage, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDate } from "@/lib/utils";
 import { TODAY } from "@/lib/platform-clock";
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
 const STAGE_TONE: Record<string, string> = {
   signed: "bg-ink-3",

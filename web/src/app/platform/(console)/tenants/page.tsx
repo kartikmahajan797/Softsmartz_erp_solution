@@ -6,14 +6,9 @@ import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { HealthBadge, StageBadge, stageLabel, TenantAvatar, TenantStatusBadge } from "@/components/platform/p1-common";
 import { Badge } from "@/components/ui/badge";
-<<<<<<< HEAD
-import { mrrOf, onboardingProgress, PLATFORM_USER, STAGES, type Tenant, TEMPLATES, usePlatform } from "@/lib/store/platform";
-import { cn, daysBetween, formatDate, formatINR0, formatLakh, TODAY } from "@/lib/utils";
-=======
-import { mrrOf, onboardingProgress, PLANS, currentStaffName, STAGES, type Tenant, TEMPLATES, usePlatform } from "@/lib/store/platform";
+import { mrrOf, onboardingProgress, currentStaffName, STAGES, type Tenant, TEMPLATES, usePlatform } from "@/lib/store/platform";
 import { cn, daysBetween, formatDate, formatINR0, formatLakh } from "@/lib/utils";
 import { TODAY } from "@/lib/platform-clock";
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
 export default function TenantsPage() {
   const tenants = usePlatform((s) => s.tenants);
@@ -149,13 +144,8 @@ export default function TenantsPage() {
           icon: <MailWarning className="size-3.5" />,
           run: (rows) => {
             const pending = rows.filter((t) => t.inviteStatus === "pending");
-<<<<<<< HEAD
-            pending.forEach((t) => resendInviteAction(t.id, PLATFORM_USER.name));
-            toast.success(pending.length ? `Activation links prepared for ${pending.length} owner(s)` : "No pending invites in selection", { description: "Demo only — no email or WhatsApp was sent." });
-=======
-            pending.forEach((t) => log(currentStaffName(), "tenant.invite.resent", `Owner invite re-sent to ${t.owner.email}`, t.id));
+            pending.forEach((t) => resendInviteAction(t.id, currentStaffName()));
             toast.success(pending.length ? `Invite re-sent to ${pending.length} owner(s)` : "No pending invites in selection");
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
           },
         },
         {
@@ -163,13 +153,8 @@ export default function TenantsPage() {
           variant: "danger",
           icon: <PauseCircle className="size-3.5" />,
           run: (rows) => {
-<<<<<<< HEAD
-            rows.forEach((t) => updateTenant(t.id, { status: "suspended" }, PLATFORM_USER.name, "tenant.suspend", `Suspended ${t.shortName}`));
-            toast(`${rows.length} demo tenant status(es) updated`, { description: "No real workspace access or data was changed." });
-=======
             rows.forEach((t) => updateTenant(t.id, { status: "suspended" }, currentStaffName(), "tenant.suspend", `Suspended ${t.shortName}`));
             toast(`${rows.length} tenant(s) suspended`, { description: "Users see a read-only banner; data is retained" });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
           },
         },
       ]}

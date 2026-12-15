@@ -30,11 +30,7 @@ import { passwordProblem,
   type IndustryTemplate,
   type NewTenantInput,
   type PlanKey,
-<<<<<<< HEAD
-=======
   isPlatformTenant,
-  PLANS,
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   planPrice,
   type Tenant,
   TEMPLATES,
@@ -100,6 +96,7 @@ export default function OnboardTenantPage() {
   const [f, setF] = React.useState<Form>(() => ({ ...initial, onboardingManager: managers[0]?.name ?? "" }));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [created, setCreated] = React.useState<Tenant | null>(null);
+  const [busy, setBusy] = React.useState(false);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
   const setOwner = (k: keyof Form["owner"], v: string) => setF((x) => ({ ...x, owner: { ...x.owner, [k]: v } }));
@@ -151,24 +148,6 @@ export default function OnboardTenantPage() {
     setStep(i);
   };
 
-<<<<<<< HEAD
-  const createDemoTenant = () => {
-    for (let k = 0; k < 5; k++) if (!validate(k)) return setStep(k);
-    const t = createTenant(
-      {
-        name: f.name.trim(), shortName: f.shortName.trim(), gstin: f.gstin, city: f.city.trim(), state: f.state,
-        companyContact: { name: f.companyContact.name.trim(), email: f.companyContact.email.trim(), phone: f.companyContact.phone.trim() },
-        address: { line1: f.address.line1.trim(), line2: f.address.line2.trim(), postalCode: f.address.postalCode.trim() },
-        turnoverBand: f.turnoverBand,
-        template: f.template, plan: f.plan, cycle: f.cycle, owner: { name: f.owner.name.trim(), email: f.owner.email.trim(), phone: f.owner.phone.trim() },
-        onboardingManager: f.onboardingManager, onboardingFee: fee, goLiveTarget: f.goLiveTarget, sandbox: f.sandbox,
-      },
-      PLATFORM_USER.name,
-    );
-    if (f.notes.trim()) usePlatform.getState().updateTenant(t.id, { notes: f.notes.trim() }, PLATFORM_USER.name, "tenant.note", "Added onboarding notes");
-    setCreated(t);
-    toast.success(`${t.shortName} added to the demo console`, { description: "Activation invite link is ready; no email or backend request was sent." });
-=======
   const provision = async () => {
     for (let k = 0; k < 5; k++) if (!validate(k)) return setStep(k);
     setBusy(true);
@@ -202,7 +181,6 @@ export default function OnboardTenantPage() {
     } finally {
       setBusy(false);
     }
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   };
 
   if (created) return <Success t={created} onAnother={() => { setCreated(null); setF({ ...initial, onboardingManager: managers[0]?.name ?? "" }); setStep(0); }} onOpen={() => router.push(`/platform/tenants/${created.id}`)} />;
@@ -463,17 +441,10 @@ export default function OnboardTenantPage() {
             {step === 5 && (
               <div className="space-y-4">
                 <div className="grid gap-3 md:grid-cols-2">
-<<<<<<< HEAD
-                  <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state} ${f.address.postalCode}`], ["Address", `${f.address.line1}${f.address.line2 ? `, ${f.address.line2}` : ""}`], ["Company contact", `${f.companyContact.name} · ${f.companyContact.email}`], ["Contact phone", f.companyContact.phone], ["Turnover", f.turnoverBand]]} />
-                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${plans[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle, plans))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
-                  <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox request", f.sandbox ? "Flagged for demo" : "No"]]} />
-                  <ReviewBlock title="Owner & team" onEdit={() => setStep(3)} rows={[["Owner", f.owner.name], ["Email", f.owner.email], ["Mobile", f.owner.phone], ["Manager", f.onboardingManager], ["Go-live target", formatDate(f.goLiveTarget)]]} />
-=======
                   <ReviewBlock title="Company" onEdit={() => setStep(0)} rows={[["Legal name", f.name], ["Short name", f.shortName], ["GSTIN", f.gstin], ["Location", `${f.city}, ${f.state}`], ["Turnover", f.turnoverBand]]} />
-                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${PLANS[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
+                  <ReviewBlock title="Plan & billing" onEdit={() => setStep(1)} rows={[["Plan", `${plans[f.plan].name} · ${f.cycle === "annual" ? "annual" : "monthly"}`], ["Subscription", `${formatINR0(planPrice(f.plan, f.cycle, plans))} / month + GST`], ["Onboarding fee", fee ? `${formatINR0(fee)} + GST` : "Waived"]]} />
                   <ReviewBlock title="Template" onEdit={() => setStep(2)} rows={[["Industry", TEMPLATES[f.template].label], ["Training sandbox", f.sandbox ? "Yes" : "No"]]} />
                   <ReviewBlock title="Owner & team" onEdit={() => setStep(3)} rows={[["Owner", f.owner.name], ["Email", f.owner.email], ["Mobile", f.owner.phone], ["Super admin password", f.ownerPassword ? "Set" : "Set later"], ["Manager", f.onboardingManager], ["Go-live target", formatDate(f.goLiveTarget)]]} />
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
                 </div>
                 <div className="rounded-lg border border-info/20 bg-info-bg px-4 py-3 text-sm">
                   <div className="font-medium text-ink">Provisioning will:</div>
@@ -494,8 +465,8 @@ export default function OnboardTenantPage() {
             {step < STEPS.length - 1 ? (
               <Button variant="primary" onClick={next}>Continue <ArrowRight /></Button>
             ) : (
-              <Button variant="primary" onClick={createDemoTenant}>
-                <Rocket /> Create demo tenant & prepare invite
+              <Button variant="primary" onClick={provision} disabled={busy}>
+                <Rocket /> {busy ? "Provisioning…" : "Provision tenant & send invite"}
               </Button>
             )}
           </footer>

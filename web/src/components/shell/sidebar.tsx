@@ -4,8 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ChevronDown, ChevronsLeft, ChevronsRight, ExternalLink, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
-import { leafForPath, moduleForPath, NAV, type NavModule } from "@/lib/nav";
-import { useApp, useRole } from "@/lib/store/app";
+import { leafForPath, moduleForPath, type NavModule } from "@/lib/nav";
+import { visibleNav } from "@/lib/entitlements";
+import { useApp, useFeatures, useRole } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
 import { Tip } from "@/components/ui/overlay";
 import { company } from "@/lib/data/masters";
@@ -32,8 +33,10 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const toggle = useApp((s) => s.toggleSidebar);
   const role = useRole();
+  const features = useFeatures();
+  const session = useApp((s) => s.session);
   const pathname = usePathname();
-  const modules = NAV.filter((m) => role.modules.includes(m.key));
+  const modules = visibleNav(role.modules, features);
 
   return (
     <>
@@ -71,7 +74,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
           {!collapsed && (
             <div className="mb-2 rounded-lg bg-white/5 px-3 py-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-white/90">{company.plan} plan</span>
+                <span className="font-medium text-white/90">{session ? `${session.tenant.plan ? session.tenant.plan[0]!.toUpperCase() + session.tenant.plan.slice(1) : ""} plan` : `${company.plan} plan`}</span>
                 <span className="flex items-center gap-1 text-[#7fd4b0]">
                   <Wifi className="size-3" /> 6/7 terminals
                 </span>

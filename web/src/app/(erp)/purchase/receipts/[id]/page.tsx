@@ -14,7 +14,7 @@ import { MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/sh
 import { partyById, warehouses, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
-import { type GRN, type GRNLine, TOLERANCE, usePurchase } from "@/lib/store/purchase";
+import { type GRN, type GRNLine, TOLERANCE, usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
 import { cn, formatDate, formatDateTime, formatNum } from "@/lib/utils";
 
 const REJECT_REASONS = ["Dimension out of tolerance", "Surface defect / rust", "Wrong grade / material", "Damaged in transit", "Seal damaged", "Short supply", "No test certificate"];
@@ -28,13 +28,17 @@ export default function GRNPage() {
   const po = usePurchase((s) => s.orders.find((o) => o.id === g?.poId));
   const bills = usePurchase((s) => s.bills);
   const items = useInventory((s) => s.items);
-  const { updateGRN, postGRN } = usePurchase.getState();
+  const { updateGRN, postGRN, createBillFromGRN } = usePurchase.getState();
   const postMovement = useInventory((s) => s.postMovement);
   const [d, setD] = React.useState<GRN | undefined>(g);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [confirm, setConfirm] = React.useState(false);
 
+  const loading = usePurchaseLoading();
+
   React.useEffect(() => setD(g), [g]);
+
+  if (loading || (g && d?.id !== g.id)) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
 
   if (!g || !d) return <div className="p-10 text-center text-sm text-ink-3">Goods receipt not found. <Link href="/purchase/receipts" className="text-primary-700 underline">Back</Link></div>;
 
@@ -91,7 +95,20 @@ export default function GRNPage() {
         ) : (
           <>
             <Button onClick={() => toast.success("GRN PDF generated")}><Printer /> Print GRN</Button>
-            <Button onClick={() => router.push(relatedBills[0] ? `/purchase/bills/${relatedBills[0].id}` : "/purchase/bills")}><Receipt /> {relatedBills.length ? "Open bill" : "Bills"}</Button>
+            {relatedBills.length ? (
+              <Button onClick={() => router.push(`/purchase/bills/${relatedBills[0].id}`)}><Receipt /> Open bill</Button>
+            ) : (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  const bill = createBillFromGRN(g.id, role.user);
+                  toast.success(`${bill.number} created`, { description: "Enter the vendor's bill number, check the 3-way match and post" });
+                  router.push(`/purchase/bills/${bill.id}`);
+                }}
+              >
+                <Receipt /> Create bill
+              </Button>
+            )}
           </>
         )
       }

@@ -1,7 +1,7 @@
 "use client";
 
 import { items, parties, workCentres } from "@/lib/data/masters";
-import { useSales } from "@/lib/store/sales";
+import { useCustomers, useSales } from "@/lib/store/sales";
 
 export interface SearchDoc {
   group: string;
@@ -13,15 +13,18 @@ export interface SearchDoc {
 /** Documents and masters searchable from ⌘K. Domain stores add their documents here. */
 export function useSearchDocs(): SearchDoc[] {
   const orders = useSales((s) => s.orders);
+  const customers = useCustomers();
+  // The tenant's own customers (or the sample ones), plus sample vendors and job-workers.
+  const allParties = [...customers, ...parties.filter((p) => !p.type.includes("customer"))];
   return [
     ...orders.map((o) => ({
       group: "Sales orders",
       title: o.number,
-      subtitle: parties.find((p) => p.id === o.customerId)?.name ?? "",
+      subtitle: customers.find((p) => p.id === o.customerId)?.name ?? "",
       href: `/sales/orders/${o.id}`,
     })),
     ...items.map((i) => ({ group: "Items", title: i.code, subtitle: i.name, href: `/inventory/items/${i.id}` })),
-    ...parties.map((p) => ({
+    ...allParties.map((p) => ({
       group: "Parties",
       title: p.name,
       subtitle: `${p.code} · ${p.gstin}`,

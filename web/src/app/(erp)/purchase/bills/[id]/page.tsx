@@ -13,7 +13,7 @@ import { MsmeBadge, useItemName } from "@/components/inventory/shared";
 import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
-import { type BillLine, TOLERANCE, billMatched, billTotals, lineMatch, usePurchase } from "@/lib/store/purchase";
+import { type BillLine, TOLERANCE, billMatched, billTotals, lineMatch, usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
 import { cn, formatDate, formatINR, formatNum } from "@/lib/utils";
 
 const MATCH = {
@@ -32,7 +32,9 @@ export default function BillPage() {
   const receipts = usePurchase((s) => s.receipts);
   const items = useInventory((s) => s.items);
   const { updateBill, billAction } = usePurchase.getState();
+  const loading = usePurchaseLoading();
 
+  if (loading) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
   if (!b) return <div className="p-10 text-center text-sm text-ink-3">Bill not found. <Link href="/purchase/bills" className="text-primary-700 underline">Back</Link></div>;
 
   const vendor = partyById(b.vendorId);
@@ -95,6 +97,13 @@ export default function BillPage() {
         <FieldGrid>
           <div className="space-y-3">
             <Field label="Vendor"><ReadValue><span className="flex items-center gap-2 font-medium">{vendor.name}{vendor.msme && <MsmeBadge />}</span></ReadValue></Field>
+            <Field label="Vendor bill no." htmlFor="vbn">
+              {editable ? (
+                <Input id="vbn" className="font-mono" value={b.vendorBillNo} placeholder="As printed on the vendor's invoice" onChange={(e) => updateBill(b.id, { vendorBillNo: e.target.value.slice(0, 60) })} />
+              ) : (
+                <ReadValue mono>{b.vendorBillNo || "—"}</ReadValue>
+              )}
+            </Field>
             <Field label="GSTIN"><ReadValue mono>{vendor.gstin}</ReadValue></Field>
             <Field label="PO / GRN"><ReadValue mono>{po?.number} · {b.grnNumbers.join(", ")}</ReadValue></Field>
           </div>

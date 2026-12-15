@@ -18,6 +18,7 @@ import { AuthService, type PlatformIdentity } from "./auth.service";
 import { Database } from "./database";
 import { requireSuperAdmin, type RequestWithCookies } from "./platform-guard";
 import { TENANT_USER_COLUMNS } from "./platform-users.controller";
+import { FEATURE_KEYS, loadPlans, PLAN_KEYS, type PlanKey } from "./entitlements";
 
 /*
  * Super-admin console API. Every screen of the platform console reads from GET /v1/platform/state
@@ -26,7 +27,7 @@ import { TENANT_USER_COLUMNS } from "./platform-users.controller";
 
 const STAGES = ["signed", "provisioning", "configuring", "data_migration", "training", "live", "churned"];
 const STATUSES = ["trial", "active", "past_due", "suspended", "offboarding"];
-const PLANS = ["starter", "growth", "pro"];
+const PLANS: string[] = PLAN_KEYS;
 const INVOICE_STATUSES = ["paid", "due", "overdue", "draft", "void"];
 const STAFF_ROLES = ["super_admin", "onboarding", "support", "billing"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -127,7 +128,7 @@ export class PlatformConsoleController {
   async state(@Req() request: RequestWithCookies) {
     const me = await requireSuperAdmin(this.auth, request);
     const pool = this.database.pool;
-    const [tenants, invoices, grants, sessions, staff, auditRows, health, tenantUsers] = await Promise.all([
+    const [tenants, invoices, grants, sessions, staff, auditRows, health, tenantUsers, plans] = await Promise.all([
       pool.query("SELECT payload FROM platform_tenants ORDER BY created_at DESC"),
       pool.query("SELECT payload FROM platform_invoices ORDER BY created_at DESC"),
       pool.query("SELECT payload FROM platform_support_grants ORDER BY created_at DESC"),
@@ -140,6 +141,7 @@ export class PlatformConsoleController {
       ),
       this.health(),
       pool.query(`SELECT ${TENANT_USER_COLUMNS} FROM tenant_users u ORDER BY u.created_at`),
+      loadPlans(pool),
     ]);
     const roleLabel: Record<string, string> = {
       owner: "Owner / Admin", manager: "Plant manager", production: "Production head", store: "Store keeper", accountant: "Accountant", sales: "Sales & purchase",
@@ -147,6 +149,7 @@ export class PlatformConsoleController {
     const now = Date.now();
     return {
       me,
+      plans,
       // Tenant user lists and user counts come from tenant_users.
       tenants: tenants.rows.map((r) => {
         const t = r.payload;
@@ -204,6 +207,31 @@ export class PlatformConsoleController {
       await client.query("UPDATE platform_tenants SET payload = $2::jsonb, updated_at = now() WHERE id = $1", [id, JSON.stringify(next)]);
       await audit(client, me.id, action, detail, id);
       return next;
+    });
+  }
+
+  /* ---------------- Plans ---------------- */
+
+  @Patch("plans/:key")
+  async updatePlan(@Req() request: RequestWithCookies, @Param("key") key: string, @Body() body: { monthly?: unknown; features?: unknown }) {
+    const me = await requireSuperAdmin(this.auth, request);
+    if (!PLANS.includes(key)) throw new NotFoundException("Plan not found");
+    const current = (await loadPlans(this.database.pool))[key as PlanKey];
+    const monthly = body.monthly === undefined ? current.monthly : body.monthly;
+    if (typeof monthly !== "number" || !Number.isInteger(monthly) || monthly <= 0) throw new BadRequestException("Invalid monthly price");
+    const features = body.features === undefined ? current.features : body.features;
+    if (!Array.isArray(features) || !features.every((f) => typeof f === "string" && FEATURE_KEYS.includes(f))) {
+      throw new BadRequestException("Invalid features");
+    }
+    const unique = FEATURE_KEYS.filter((f) => features.includes(f));
+    return this.tx(async (client) => {
+      await client.query(
+        `INSERT INTO platform_plans (key, monthly, features, updated_at) VALUES ($1, $2, $3::jsonb, now())
+         ON CONFLICT (key) DO UPDATE SET monthly = EXCLUDED.monthly, features = EXCLUDED.features, updated_at = now()`,
+        [key, monthly, JSON.stringify(unique)],
+      );
+      await audit(client, me.id, "plan.update", `Updated ${key} plan · ${monthly} / month · ${unique.length} included modules`);
+      return { key, monthly, features: unique };
     });
   }
 

@@ -8,10 +8,10 @@ import { FieldGrid, FormPage, Notebook, Sheet, SheetTitle, Totals } from "@/comp
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
-import { company, itemById, items, parties, partyById } from "@/lib/data/masters";
+import { company, itemById, items, partyById } from "@/lib/data/masters";
 import { useApp, useRole } from "@/lib/store/app";
 import { netRate, type PriceList, usePriceLists, validity } from "@/lib/store/pricelists";
-import { lineTaxable, type SOLine, soTotals, useSales } from "@/lib/store/sales";
+import { lineTaxable, type SOLine, soTotals, useCustomers, useSales } from "@/lib/store/sales";
 import { amountInWords, cn, formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
 
 interface QLine {
@@ -38,7 +38,7 @@ export default function NewQuotationPage() {
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const lists = usePriceLists((s) => s.lists);
-  const quotations = useSales((s) => s.quotations);
+  const customers = useCustomers();
   const [customerId, setCustomerId] = React.useState("");
   const [date, setDate] = React.useState(TODAY);
   const [validDays, setValidDays] = React.useState(15);
@@ -82,14 +82,11 @@ export default function NewQuotationPage() {
 
   const save = (send?: "WhatsApp" | "email") => {
     if (!validate()) return toast.error("Please fix the highlighted fields");
-    const n = Math.max(...quotations.map((q) => Number(q.number.slice(-5)))) + 1;
-    const number = `QT-2026-${String(n).padStart(5, "0")}`;
-    useSales.setState((s) => ({
-      quotations: [
-        { id: `q${Date.now()}`, number, customerId, date, validTill, status: send ? "sent" : "draft", amount: totals!.total },
-        ...s.quotations,
-      ],
-    }));
+    const { number } = useSales.getState().addQuotation({
+      customerId, date, validTill, status: send ? "sent" : "draft", amount: totals!.total,
+      lines: filled.map(({ id, itemId, qty, rate, discountPct }) => ({ id, itemId, qty, rate, discountPct })),
+      reference, terms,
+    });
     if (send) toast.success(`${number} sent on ${send}`, { description: send === "WhatsApp" ? `${customer!.contact} · ${customer!.phone}` : `${customer!.contact} · PDF attached` });
     else toast.success(`${number} saved as draft`);
     router.push("/sales/quotations");
@@ -125,7 +122,7 @@ export default function NewQuotationPage() {
                 }}
               >
                 <option value="">Select customer…</option>
-                {parties.filter((p) => p.type.includes("customer")).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {customers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
             </Field>
             <Field label="GSTIN"><ReadValue mono>{customer?.gstin ?? "—"}</ReadValue></Field>

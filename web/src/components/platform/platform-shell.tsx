@@ -197,11 +197,7 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <MenuSeparator />
                 <MenuItem icon={<ExternalLink />} onSelect={() => router.push("/dashboard")}>Open tenant app (demo)</MenuItem>
-<<<<<<< HEAD
-                <MenuItem icon={<LogOut />} onSelect={() => router.push("/platform/login")}>Sign out (demo)</MenuItem>
-=======
                 <MenuItem icon={<LogOut />} onSelect={() => void signOut()}>Sign out</MenuItem>
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
               </MenuContent>
             </Menu>
           </div>

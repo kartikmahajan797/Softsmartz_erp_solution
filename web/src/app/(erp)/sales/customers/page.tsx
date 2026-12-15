@@ -2,19 +2,18 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { MessageCircle, Phone, ShoppingCart } from "lucide-react";
+import { MessageCircle, Pencil, Phone, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet as SidePanel } from "@/components/ui/overlay";
-import { company, type Party, parties } from "@/lib/data/masters";
+import { PartyDialog } from "@/components/erp/party-dialog";
+import { company, type Party } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { soTotals, useSales } from "@/lib/store/sales";
+import { soTotals, useCustomers, useSales } from "@/lib/store/sales";
 import { cn, formatDate, formatINR, formatLakh } from "@/lib/utils";
-
-const customers = parties.filter((p) => p.type.includes("customer"));
 
 function CreditBar({ p }: { p: Party }) {
   if (!p.creditLimit) return <span className="text-ink-3">—</span>;
@@ -35,7 +34,10 @@ function CreditBar({ p }: { p: Party }) {
 export default function CustomersPage() {
   const role = useRole();
   const orders = useSales((s) => s.orders);
+  const customers = useCustomers();
   const [openId, setOpenId] = React.useState<string | null>(null);
+  /** null: closed · "new": create · otherwise the id of the customer being edited. */
+  const [editing, setEditing] = React.useState<string | null>(null);
   const c = customers.find((x) => x.id === openId);
 
   const columns: Column<Party>[] = [
@@ -79,11 +81,11 @@ export default function CustomersPage() {
         columns={columns}
         search={(r) => `${r.name} ${r.code} ${r.gstin} ${r.city} ${r.contact}`}
         placeholder="Search name, GSTIN, city…"
-        onNew={() => toast("New customer", { description: "GSTIN is validated via the GSP before saving (G20)" })}
+        onNew={() => setEditing("new")}
         onRowClick={(r) => setOpenId(r.id)}
         filters={[
           { key: "inter", label: "Inter-state", group: "s", test: (r) => r.stateCode !== company.stateCode },
-          { key: "intra", label: "Maharashtra", group: "s", test: (r) => r.stateCode === company.stateCode },
+          { key: "intra", label: company.state, group: "s", test: (r) => r.stateCode === company.stateCode },
           { key: "credit", label: "Over 90% of credit", group: "c", test: (r) => !!r.creditLimit && r.outstanding / r.creditLimit > 0.9 },
         ]}
         groups={[{ key: "state", label: "State", by: (r) => r.state }]}
@@ -95,6 +97,7 @@ export default function CustomersPage() {
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => toast.success(`Calling ${c.contact}`, { description: c.phone })}><Phone /> Call</Button>
               <Button size="sm" onClick={() => toast.success(`WhatsApp opened for ${c.contact}`)}><MessageCircle /> WhatsApp</Button>
+              <Button size="sm" onClick={() => setEditing(c.id)}><Pencil /> Edit</Button>
               <Link href="/sales/orders/new"><Button size="sm" variant="primary"><ShoppingCart /> New order</Button></Link>
             </div>
             <section>
@@ -143,6 +146,27 @@ export default function CustomersPage() {
           </div>
         )}
       </SidePanel>
+
+      <PartyDialog
+        kind="customer"
+        key={editing ?? "closed"}
+        open={editing !== null}
+        party={editing && editing !== "new" ? customers.find((x) => x.id === editing) : undefined}
+        onClose={() => setEditing(null)}
+        onSave={(input, existing) => {
+          const store = useSales.getState();
+          if (existing) {
+            store.updateCustomer(existing.id, input);
+            return { ...existing, ...input };
+          }
+          return store.addCustomer(input);
+        }}
+        onSaved={(saved, isNew) => {
+          setEditing(null);
+          setOpenId(saved.id);
+          toast.success(isNew ? `${saved.name} added` : "Customer updated");
+        }}
+      />
     </>
   );
 }

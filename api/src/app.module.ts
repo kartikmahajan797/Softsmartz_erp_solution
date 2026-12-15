@@ -7,11 +7,13 @@ import { PlatformAuditController } from "./platform-audit.controller";
 import { PlatformConsoleController } from "./platform-console.controller";
 import { PlatformUsersController } from "./platform-users.controller";
 import { TenantAuthController } from "./tenant-auth.controller";
+import { TenantSalesController } from "./tenant-sales.controller";
+import { TenantPurchaseController } from "./tenant-purchase.controller";
 import { PlatformTenantsController } from "./platform-tenants.controller";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 5 }])],
-  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController],
+  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController, TenantSalesController, TenantPurchaseController],
   providers: [Database, AuthService],
 })
 export class AppModule {}

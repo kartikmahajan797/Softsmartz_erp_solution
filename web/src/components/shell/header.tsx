@@ -52,6 +52,7 @@ export function Header({
   const lang = useApp((s) => s.lang);
   const setLang = useApp((s) => s.setLang);
   const signOut = useApp((s) => s.signOut);
+  const tenant = useApp((s) => s.session?.tenant);
   const can = (m: string) => role.modules.includes(m);
 
   return (
@@ -70,14 +71,14 @@ export function Header({
         <MenuTrigger asChild>
           <button className="hidden h-8 items-center gap-2 rounded-md px-2 text-left hover:bg-surface-3 md:flex">
             <Building2 className="size-4 text-ink-3" />
-            <span className="text-sm font-medium">{company.shortName}</span>
+            <span className="text-sm font-medium">{tenant?.shortName ?? company.shortName}</span>
             <span className="text-xs text-ink-3">· Plant 1</span>
           </button>
         </MenuTrigger>
         <MenuContent align="start" className="w-80">
           <MenuLabel>Company</MenuLabel>
           <div className="px-2 pb-2">
-            <div className="text-sm font-medium">{company.name}</div>
+            <div className="text-sm font-medium">{tenant?.name ?? company.name}</div>
             <div className="mt-0.5 font-mono text-xs text-ink-3">GSTIN {company.gstin}</div>
             <div className="mt-0.5 text-xs text-ink-3">{company.plant}</div>
             <div className="mt-1.5 flex gap-1.5 text-2xs">

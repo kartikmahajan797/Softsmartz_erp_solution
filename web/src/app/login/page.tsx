@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Logo } from "@/components/shell/sidebar";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input } from "@/components/ui/form";
-import { findAccount, type RoleKey, ROLES, useApp } from "@/lib/store/app";
+import { findAccount, ROLES, type TenantSession, useApp } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
 
 const T = {
@@ -77,9 +77,10 @@ export default function LoginPage() {
           body: JSON.stringify({ email: email.trim(), password }),
         });
         if (response.ok) {
-          const result = (await response.json()) as { user: { name: string; role: RoleKey }; tenant: { shortName: string } };
+          const result = (await response.json()) as TenantSession;
           const role = result.user.role in ROLES ? result.user.role : "owner";
-          signIn(role);
+          // The session carries the modules super admin enabled for this tenant.
+          signIn(role, { user: result.user, tenant: result.tenant, features: Array.isArray(result.features) ? result.features : [] });
           toast.success(`Welcome, ${result.user.name.split(" ")[0]}`, { description: `${result.tenant.shortName} · ${ROLES[role].label}` });
           router.push("/dashboard");
           return;

@@ -15,7 +15,7 @@ import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form"
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
 import { itemById, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { usePurchase } from "@/lib/store/purchase";
+import { usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
 import { LAST_RATE, lowestVendor, quoteResponded, quoteTotal, type Rfq, RFQ_STATUS, useRfq, type VendorQuote } from "@/lib/store/rfq";
 import { cn, daysBetween, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
 
@@ -35,7 +35,9 @@ export default function RfqPage() {
   const setQuote = useRfq((s) => s.setQuote);
   const [quoteFor, setQuoteFor] = React.useState<string | null>(null);
   const [awardTo, setAwardTo] = React.useState<string | null>(null);
+  const loading = usePurchaseLoading();
 
+  if (loading) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
   if (!rfq) {
     return (
       <FormPage crumbs={[{ label: "Purchase", href: "/purchase/orders" }, { label: "RFQs", href: "/purchase/rfqs" }, { label: "Not found" }]}>

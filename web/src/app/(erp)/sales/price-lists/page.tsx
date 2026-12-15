@@ -12,7 +12,8 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Sheet as SidePanel } from "@/components/ui/overlay";
-import { itemById, items, parties, partyById } from "@/lib/data/masters";
+import { itemById, items, partyById } from "@/lib/data/masters";
+import { useCustomers } from "@/lib/store/sales";
 import { useRole } from "@/lib/store/app";
 import { netRate, type PriceLine, type PriceList, type PriceListType, TYPE_LABEL, usePriceLists, validity } from "@/lib/store/pricelists";
 import { cn, daysBetween, formatDate, formatDateTime, formatINR, TODAY } from "@/lib/utils";
@@ -26,10 +27,10 @@ const VALIDITY: Record<string, { tone: Tone; label: string }> = {
 
 const TYPE_TONE: Record<PriceListType, Tone> = { standard: "neutral", customer: "brand", volume: "progress" };
 
-const customersOf = parties.filter((p) => p.type.includes("customer"));
 const fgItems = items.filter((i) => i.type === "fg");
 
 export default function PriceListsPage() {
+  const customersOf = useCustomers();
   const lists = usePriceLists((s) => s.lists);
   const [openId, setOpenId] = React.useState<string | null>(null);
   const [creating, setCreating] = React.useState(false);
@@ -122,6 +123,7 @@ export default function PriceListsPage() {
 }
 
 function PriceListPanel({ id, onClose }: { id: string; onClose: () => void }) {
+  const customersOf = useCustomers();
   const role = useRole();
   const saved = usePriceLists((s) => s.lists.find((l) => l.id === id))!;
   const update = usePriceLists((s) => s.update);
@@ -334,6 +336,7 @@ function PriceListPanel({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 function NewPriceListDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (id: string) => void }) {
+  const customersOf = useCustomers();
   const role = useRole();
   const add = usePriceLists((s) => s.add);
   const [name, setName] = React.useState("");

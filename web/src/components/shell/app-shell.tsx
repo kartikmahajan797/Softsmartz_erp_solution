@@ -7,7 +7,12 @@ import { Lock, ShieldAlert } from "lucide-react";
 import { Sidebar } from "./sidebar";
 import { Header } from "./header";
 import { AppLauncher, CommandPalette } from "./launcher";
-import { useApp, useRole } from "@/lib/store/app";
+import { type TenantSession, useApp, useFeatures, useRole } from "@/lib/store/app";
+import { moduleEnabled, pageEnabled } from "@/lib/entitlements";
+import { applyTenantCompany } from "@/lib/data/masters";
+import { useSales } from "@/lib/store/sales";
+import { usePurchase } from "@/lib/store/purchase";
+import { loadPurchaseModule, resetPurchaseDemo } from "@/lib/store/rfq";
 import { moduleForPath } from "@/lib/nav";
 import { usePlatform } from "@/lib/store/platform";
 import { Button } from "@/components/ui/button";
@@ -23,8 +28,60 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const signedIn = useApp((s) => s.signedIn);
   const role = useRole();
+  const features = useFeatures();
+  const hasSession = useApp((s) => !!s.session);
+  const tenantId = useApp((s) => s.session?.tenant.id);
+  const salesOn = features === null || features.includes("core.erp");
+  const setSession = useApp((s) => s.setSession);
+  const signOut = useApp((s) => s.signOut);
   const owner = moduleForPath(pathname);
-  const allowed = !owner || role.modules.includes(owner.key);
+  const allowed = (!owner || (role.modules.includes(owner.key) && moduleEnabled(owner.key, features))) && pageEnabled(pathname, features);
+
+  // A tenant user works on their own company's records; demo sign-ins get the sample data.
+  React.useEffect(() => {
+    const tenant = useApp.getState().session?.tenant ?? null;
+    applyTenantCompany(tenant);
+    if (!tenantId) {
+      if (useSales.getState().mode === "api") useSales.getState().resetToDemo();
+      if (usePurchase.getState().mode === "api") resetPurchaseDemo();
+      return;
+    }
+    if (!salesOn) return;
+    // Sales and purchase both need the "Sales, purchase & inventory" module.
+    const load = () => {
+      void useSales.getState().loadTenant().catch(() => undefined);
+      void loadPurchaseModule().catch(() => undefined);
+    };
+    load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [tenantId, salesOn]);
+
+  // Keep a tenant user's access in step with super admin: re-check on load and whenever the tab regains focus.
+  React.useEffect(() => {
+    if (!hasSession) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/v1/tenant-auth/me");
+        if (cancelled) return;
+        if (response.status === 401) {
+          signOut();
+          router.replace("/login");
+          return;
+        }
+        if (response.ok) setSession((await response.json()) as TenantSession);
+      } catch {
+        // Offline: keep the last known access.
+      }
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [hasSession, setSession, signOut, router]);
 
   React.useEffect(() => setHydrated(true), []);
   React.useEffect(() => {
@@ -82,7 +139,7 @@ function NoAccess({ module, roleLabel }: { module: string; roleLabel: string }) 
       </span>
       <h1 className="mt-4 text-lg font-semibold">You don&apos;t have access to {module}</h1>
       <p className="mt-1 max-w-sm text-sm text-ink-3">
-        Your role ({roleLabel}) doesn&apos;t include this module. Ask the workspace owner if you need access.
+        Your role ({roleLabel}) or your company&apos;s plan doesn&apos;t include this. Ask the workspace owner if you need access.
       </p>
       <Link href="/dashboard" className="mt-5">
         <Button variant="primary">Go to dashboard</Button>

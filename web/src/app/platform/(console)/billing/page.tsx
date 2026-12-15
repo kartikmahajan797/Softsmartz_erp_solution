@@ -11,14 +11,9 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
-<<<<<<< HEAD
-import { mrrOf, planPrice, PLATFORM_USER, type SubscriptionInvoice, usePlatform } from "@/lib/store/platform";
-import { daysBetween, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
-=======
-import { mrrOf, planPrice, PLANS, currentStaffName, type SubscriptionInvoice, usePlatform } from "@/lib/store/platform";
+import { mrrOf, planPrice, currentStaffName, type SubscriptionInvoice, usePlatform } from "@/lib/store/platform";
 import { daysBetween, formatDate, formatINR, formatLakh } from "@/lib/utils";
 import { addDays, fyLabel, monthStart, periodLabel, TODAY } from "@/lib/platform-clock";
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
 
 const STATUS: Record<SubscriptionInvoice["status"], { tone: Tone; label: string }> = {
   paid: { tone: "success", label: "Paid" },
@@ -51,13 +46,8 @@ export default function PlatformBillingPage() {
     return (!status || effective(i) === status) && (!s || `${i.number} ${tenantName(i.tenantId)} ${i.description} ${i.period}`.toLowerCase().includes(s));
   });
 
-<<<<<<< HEAD
   const mrr = tenants.reduce((a, t) => a + mrrOf(t, plans), 0);
-  const collected = invoices.filter((i) => i.status === "paid" && i.paidOn && i.paidOn >= "2026-10-01").reduce((a, i) => a + total(i), 0);
-=======
-  const mrr = tenants.reduce((a, t) => a + mrrOf(t), 0);
   const collected = invoices.filter((i) => i.status === "paid" && i.paidOn && i.paidOn >= monthStart()).reduce((a, i) => a + total(i), 0);
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   const due = invoices.filter((i) => effective(i) === "due").reduce((a, i) => a + total(i), 0);
   const overdue = invoices.filter((i) => effective(i) === "overdue");
   const drafts = invoices.filter((i) => i.status === "draft").length;
@@ -71,23 +61,13 @@ export default function PlatformBillingPage() {
     toGenerate.forEach((t) => {
       const amount = planPrice(t.plan, t.cycle, plans);
       addInvoice({
-<<<<<<< HEAD
-        tenantId: t.id, date: TODAY, dueDate: "2026-10-15", period: "Oct 2026",
-        description: `${plans[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`,
-        amount, gst: Math.round(amount * 0.18 * 100) / 100, status: "draft",
-      });
-    });
-    log(PLATFORM_USER.name, "billing.generate", `Generated ${toGenerate.length} draft invoices for Oct 2026`);
-    toast.success(`${toGenerate.length} demo invoice drafts created`, { description: "Saved locally; this console does not email invoices." });
-=======
         tenantId: t.id, date: TODAY, dueDate: addDays(TODAY, 14), period: periodLabel(),
-        description: `${PLANS[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`,
+        description: `${plans[t.plan].name} plan · ${t.cycle === "annual" ? "annual (monthly instalment)" : "monthly"}`,
         amount, gst: Math.round(amount * 0.18 * 100) / 100, status: "draft",
       });
     });
     log(currentStaffName(), "billing.generate", `Generated ${toGenerate.length} draft invoices for ${periodLabel()}`);
     toast.success(`${toGenerate.length} draft invoices created`, { description: "Review and send — nothing is emailed until you send" });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   };
 
   const act = (i: SubscriptionInvoice, next: SubscriptionInvoice["status"], msg: string) => {
@@ -154,13 +134,8 @@ export default function PlatformBillingPage() {
                 icon={<BellRing />}
                 disabled={!["due", "overdue"].includes(effective(i))}
                 onSelect={() => {
-<<<<<<< HEAD
-                  log(PLATFORM_USER.name, "billing.reminder", `Payment reminder for ${i.number}`, i.tenantId);
-                  toast.success("Reminder logged in demo activity", { description: "No email or WhatsApp message was sent." });
-=======
                   log(currentStaffName(), "billing.reminder", `Payment reminder for ${i.number}`, i.tenantId);
                   toast.success("Reminder sent", { description: `WhatsApp + email to ${tenants.find((t) => t.id === i.tenantId)?.owner.email}` });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
                 }}
               >
                 Send reminder
@@ -262,13 +237,8 @@ function NewInvoiceDialog({ open, onOpenChange, plans }: { open: boolean; onOpen
     if (Object.keys(e).length) return;
     addInvoice({ tenantId, date: TODAY, dueDate, period, description: description.trim(), amount: amt, gst, status: send ? "due" : "draft" });
     const t = tenants.find((x) => x.id === tenantId)!;
-<<<<<<< HEAD
-    log(PLATFORM_USER.name, "billing.create", `${send ? "Sent" : "Drafted"} invoice for ${t.shortName} · ${formatINR(amt + gst)}`, tenantId);
-    toast.success(send ? "Invoice marked due in demo store" : "Demo invoice draft saved", { description: send ? "No email or payment request was sent." : "This invoice is saved locally in the demo store." });
-=======
     log(currentStaffName(), "billing.create", `${send ? "Sent" : "Drafted"} invoice for ${t.shortName} · ${formatINR(amt + gst)}`, tenantId);
     toast.success(send ? "Invoice sent" : "Draft saved", { description: send ? `Emailed to ${t.owner.email}` : "Send it when ready" });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
     onOpenChange(false);
     reset();
   };
@@ -277,13 +247,8 @@ function NewInvoiceDialog({ open, onOpenChange, plans }: { open: boolean; onOpen
     <Dialog
       open={open}
       onOpenChange={(o) => { onOpenChange(o); if (!o) reset(); }}
-<<<<<<< HEAD
-      title="New demo subscription invoice"
-      description="Numbered from the FE/SUB series for FY 2026-27"
-=======
       title="New subscription invoice"
       description={`Numbered from the FE/SUB series for FY ${fyLabel()}`}
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
       footer={
         <>
           <Button onClick={() => save(false)}>Save draft</Button>

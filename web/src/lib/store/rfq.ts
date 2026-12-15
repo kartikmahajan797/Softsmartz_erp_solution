@@ -4,6 +4,8 @@ import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
 import type { Tone } from "@/components/ui/badge";
 import { itemById } from "@/lib/data/masters";
+import { usePurchase } from "@/lib/store/purchase";
+import { createRecordSync } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
 
 /** Request for quotation to several vendors, with side-by-side comparison (FR-SP-03, S12). */
@@ -171,22 +173,55 @@ interface RfqState {
   add: (r: Omit<Rfq, "id" | "number" | "activities">, user: string) => Rfq;
 }
 
+/** RFQs are part of the purchase module: saved while the purchase store is in tenant ("api") mode. */
+const syncRfq = createRecordSync<"rfq">({
+  base: "purchase",
+  enabled: () => usePurchase.getState().mode === "api",
+  current: (_kind, id) => useRfq.getState().rfqs.find((r) => r.id === id),
+  onSaved: () => undefined,
+  onError: () => void loadPurchaseModule().catch(() => undefined),
+});
+
 export const useRfq = create<RfqState>()((set, get) => ({
   rfqs: seed,
-  update: (id, patch, user, text, kind = "status") =>
+  update: (id, patch, user, text, kind = "status") => {
     set((s) => ({
       rfqs: s.rfqs.map((r) =>
         r.id === id ? { ...r, ...patch, activities: user && text ? [act(`a${Date.now()}`, now(), user, kind, text), ...r.activities] : r.activities } : r,
       ),
-    })),
-  setQuote: (id, vendorId, patch) =>
+    }));
+    syncRfq("rfq", id);
+  },
+  setQuote: (id, vendorId, patch) => {
     set((s) => ({
       rfqs: s.rfqs.map((r) => (r.id === id ? { ...r, vendors: r.vendors.map((v) => (v.vendorId === vendorId ? { ...v, ...patch } : v)) } : r)),
-    })),
+    }));
+    syncRfq("rfq", id);
+  },
   add: (r, user) => {
-    const n = Math.max(...get().rfqs.map((x) => Number(x.number.slice(-5)))) + 1;
-    const created: Rfq = { ...r, id: `rfq${Date.now()}`, number: `RFQ-2026-${String(n).padStart(5, "0")}`, activities: [act(`a${Date.now()}`, now(), user, "created", "RFQ created")] };
+    const api = usePurchase.getState().mode === "api";
+    const prefix = `RFQ-${r.date.slice(0, 4)}-`;
+    const n = get().rfqs.map((x) => x.number).filter((x) => x.startsWith(prefix)).map((x) => Number(x.slice(prefix.length)));
+    const created: Rfq = {
+      ...r,
+      id: api ? `rfq_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}` : `rfq${Date.now()}`,
+      number: `${prefix}${String((n.length ? Math.max(...n) : 0) + 1).padStart(5, "0")}`,
+      activities: [act(`a${Date.now()}`, now(), user, "created", "RFQ created")],
+    };
     set((s) => ({ rfqs: [created, ...s.rfqs] }));
+    syncRfq("rfq", created.id);
     return created;
   },
 }));
+
+/** Load the signed-in tenant's purchase module (POs, GRNs, bills, vendors, requisitions and RFQs). */
+export async function loadPurchaseModule() {
+  const rfqs = await usePurchase.getState().loadTenant();
+  useRfq.setState({ rfqs: rfqs as Rfq[] });
+}
+
+/** Back to the sample purchase data (demo sign-ins). */
+export function resetPurchaseDemo() {
+  usePurchase.getState().resetToDemo();
+  useRfq.setState({ rfqs: seed });
+}

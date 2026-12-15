@@ -34,9 +34,9 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
-import { company, itemById, items, parties, partyById } from "@/lib/data/masters";
+import { company, itemById, items, partyById } from "@/lib/data/masters";
 import { useApp, useRole } from "@/lib/store/app";
-import { type SOLine, type SalesOrder, lineTaxable, soTotals, useSales } from "@/lib/store/sales";
+import { type SOLine, type SalesOrder, lineTaxable, soTotals, useCustomers, useSales } from "@/lib/store/sales";
 import { amountInWords, cn, formatDate, formatINR, formatLakh, formatNum, TODAY } from "@/lib/utils";
 
 const STEPS = [
@@ -65,6 +65,11 @@ export default function SalesOrderPage() {
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const so = useSales((s) => s.orders.find((o) => o.id === id));
+  const customers = useCustomers();
+  // A tenant's orders arrive from the server after the page first renders.
+  const hasSession = useApp((s) => !!s.session);
+  const salesMode = useSales((s) => s.mode);
+  const waiting = hasSession && salesMode !== "api";
   const { addOrder, updateOrder, setStatus, logNote, deliver, linkWorkOrders } = useSales.getState();
 
   const [draft, setDraft] = React.useState(() => (so ? { ...so } : blank()));
@@ -75,6 +80,11 @@ export default function SalesOrderPage() {
   React.useEffect(() => {
     if (so) setDraft({ ...so });
   }, [so]);
+
+  // Wait for the tenant's data, and for the form to pick up the order (otherwise it renders an empty draft once).
+  if (!isNew && (waiting || (so && (draft as Partial<SalesOrder>).id !== so.id))) {
+    return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
+  }
 
   if (!isNew && !so) {
     return (
@@ -260,7 +270,7 @@ export default function SalesOrderPage() {
                   }}
                 >
                   <option value="">Select customer…</option>
-                  {parties.filter((p) => p.type.includes("customer")).map((p) => (
+                  {customers.map((p) => (
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
                 </Select>

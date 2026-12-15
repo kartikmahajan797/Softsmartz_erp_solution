@@ -11,10 +11,10 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
 import { MsmeBadge, useItemName } from "@/components/inventory/shared";
-import { company, parties, partyById } from "@/lib/data/masters";
+import { company, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
-import { type POLine, type PurchaseOrder, PO_APPROVAL_LIMIT, poTotals, usePurchase } from "@/lib/store/purchase";
+import { type POLine, type PurchaseOrder, PO_APPROVAL_LIMIT, poTotals, usePurchase, usePurchaseLoading, useVendors } from "@/lib/store/purchase";
 import { amountInWords, formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
 
 const STEPS = [
@@ -53,10 +53,15 @@ export default function PurchaseOrderPage() {
   const [d, setD] = React.useState<Draft>(() => (po ? { ...po } : blank()));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [cancelOpen, setCancelOpen] = React.useState(false);
+  const vendors = useVendors().filter((p) => p.type.includes("vendor"));
+  const loading = usePurchaseLoading();
 
   React.useEffect(() => {
     if (po) setD({ ...po });
   }, [po]);
+
+  // Wait for the tenant's data, and for the form to pick up the order (otherwise it renders an empty draft once).
+  if (!isNew && (loading || (po && (d as Partial<PurchaseOrder>).id !== po.id))) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
 
   if (!isNew && !po) return <div className="p-10 text-center text-sm text-ink-3">Purchase order not found. <Link href="/purchase/orders" className="text-primary-700 underline">Back</Link></div>;
 
@@ -162,8 +167,6 @@ export default function PurchaseOrderPage() {
       </Menu>
     </>
   );
-
-  const vendors = parties.filter((p) => p.type.includes("vendor"));
 
   return (
     <FormPage

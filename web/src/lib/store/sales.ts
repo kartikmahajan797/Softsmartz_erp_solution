@@ -2,7 +2,8 @@
 
 import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
-import { company, itemById, partyById } from "@/lib/data/masters";
+import { company, itemById, type Party, parties, partyById, setRuntimeParties } from "@/lib/data/masters";
+import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
 
 export type SOStatus =
@@ -50,6 +51,10 @@ export interface Quotation {
   status: "draft" | "sent" | "accepted" | "rejected" | "expired";
   amount: number;
   salesOrder?: string;
+  /** Item lines (quotations made in the app); copied to the sales order on conversion. */
+  lines?: { id: string; itemId: string; qty: number; rate: number; discountPct: number }[];
+  reference?: string;
+  terms?: string;
 }
 
 export interface DeliveryChallan {
@@ -76,7 +81,8 @@ export function soTotals(so: Pick<SalesOrder, "lines" | "customerId">) {
   const interstate = party.stateCode !== company.stateCode;
   let taxable = 0;
   let tax = 0;
-  so.lines.forEach((l) => {
+  // Rows without an item yet (a fresh line on a new order) don't count.
+  so.lines.filter((l) => l.itemId && itemById(l.itemId)).forEach((l) => {
     const t = lineTaxable(l);
     taxable += t;
     tax += (t * itemById(l.itemId).gstRate) / 100;
@@ -202,107 +208,260 @@ const seedDeliveries: DeliveryChallan[] = [
   { id: "d6", number: "DC/26-27/0389", soNumber: "SO-2026-00231", customerId: "p1", date: "2026-10-02", vehicle: "", status: "draft", qty: 180, value: 115200, invoiced: false },
 ];
 
+/** Fields entered when creating or editing a customer. */
+export type CustomerInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays"> & { creditLimit?: number };
+
+type Kind = "customer" | "quotation" | "order" | "delivery";
+
 interface SalesState {
+  /** "demo": sample data in memory. "api": the signed-in tenant's own records, saved on the server. */
+  mode: "demo" | "api";
+  loaded: boolean;
+  customers: Party[];
   orders: SalesOrder[];
   quotations: Quotation[];
   deliveries: DeliveryChallan[];
   nextSo: number;
+  loadTenant: () => Promise<void>;
+  resetToDemo: () => void;
+  addCustomer: (c: CustomerInput) => Party;
+  updateCustomer: (id: string, c: CustomerInput) => void;
+  addQuotation: (q: Omit<Quotation, "id" | "number">) => Quotation;
+  setQuoteStatus: (id: string, status: Quotation["status"]) => void;
   addOrder: (o: Omit<SalesOrder, "id" | "number" | "activities" | "workOrders" | "deliveries" | "invoices">, user: string) => SalesOrder;
   updateOrder: (id: string, patch: Partial<SalesOrder>) => void;
   setStatus: (id: string, status: SOStatus, user: string, text: string, kind?: Activity["kind"]) => void;
   logNote: (id: string, user: string, text: string) => void;
   deliver: (id: string, qtyByLine: Record<string, number>, vehicle: string, user: string) => string;
   linkWorkOrders: (id: string, wos: string[], user: string) => void;
+  markDeliveryInvoiced: (id: string) => void;
   convertQuotation: (qid: string, user: string) => SalesOrder;
 }
 
 const now = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
+const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 
-export const useSales = create<SalesState>()((set, get) => ({
+/** Next number in a series, from the highest one already loaded (the server has the final say). */
+function nextNumber(existing: string[], prefix: string, width: number) {
+  const n = existing.filter((x) => x.startsWith(prefix)).map((x) => Number(x.slice(prefix.length))).filter(Number.isFinite);
+  return `${prefix}${String((n.length ? Math.max(...n) : 0) + 1).padStart(width, "0")}`;
+}
+const fyLabel = (date: string) => {
+  const [y, m] = date.split("-").map(Number);
+  const start = (m >= 4 ? y : y - 1) % 100;
+  return `${String(start).padStart(2, "0")}-${String((start + 1) % 100).padStart(2, "0")}`;
+};
+
+const demoCustomers = () => parties.filter((p) => p.type.includes("customer"));
+const demoState = () => ({
+  mode: "demo" as const,
+  loaded: true,
+  customers: demoCustomers(),
   orders: seedOrders,
   quotations: seedQuotations,
   deliveries: seedDeliveries,
   nextSo: 236,
-  addOrder: (o, user) => {
-    const n = get().nextSo;
-    const so: SalesOrder = {
-      ...o,
-      id: `so${Date.now()}`,
-      number: `SO-2026-${String(n).padStart(5, "0")}`,
-      workOrders: [],
-      deliveries: [],
-      invoices: [],
-      activities: [act(`a${Date.now()}`, now(), user, "created", "Sales order created")],
-    };
-    set((s) => ({ orders: [so, ...s.orders], nextSo: n + 1 }));
-    return so;
-  },
-  updateOrder: (id, patch) => set((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, ...patch } : o)) })),
-  setStatus: (id, status, user, text, kind = "status") =>
-    set((s) => ({
-      orders: s.orders.map((o) =>
-        o.id === id ? { ...o, status, activities: [act(`a${Date.now()}`, now(), user, kind, text), ...o.activities] } : o,
-      ),
-    })),
-  logNote: (id, user, text) =>
-    set((s) => ({
-      orders: s.orders.map((o) => (o.id === id ? { ...o, activities: [act(`a${Date.now()}`, now(), user, "note", text), ...o.activities] } : o)),
-    })),
-  deliver: (id, qtyByLine, vehicle, user) => {
-    const so = get().orders.find((o) => o.id === id)!;
-    const count = get().deliveries.length + 384;
-    const number = `DC/26-27/0${count}`;
-    const lines = so.lines.map((l) => ({ ...l, delivered: l.delivered + (qtyByLine[l.id] ?? 0) }));
-    const full = lines.every((l) => l.delivered >= l.qty);
-    const qty = Object.values(qtyByLine).reduce((a, b) => a + b, 0);
-    const value = so.lines.reduce((a, l) => a + (qtyByLine[l.id] ?? 0) * l.rate * (1 - l.discountPct / 100), 0);
-    set((s) => ({
-      deliveries: [
-        { id: `d${Date.now()}`, number, soNumber: so.number, customerId: so.customerId, date: TODAY, vehicle, status: "posted", qty, value, invoiced: false },
-        ...s.deliveries,
-      ],
-      orders: s.orders.map((o) =>
-        o.id === id
+});
+
+export const useSales = create<SalesState>()((set, get) => {
+  const LIST = { customer: "customers", quotation: "quotations", order: "orders", delivery: "deliveries" } as const;
+  /** Save one record on the server (tenant sign-ins only), then take the server's copy (it issues the final number). */
+  const sync = createRecordSync<Kind>({
+    base: "sales",
+    enabled: () => get().mode === "api",
+    current: (kind, id) => (get()[LIST[kind]] as { id: string }[]).find((x) => x.id === id),
+    onSaved: (kind, id, saved) => {
+      if (kind === "customer") {
+        set((s) => ({ customers: s.customers.map((c) => (c.id === id ? { ...c, code: String(saved.code) } : c)) }));
+        setRuntimeParties("sales", get().customers);
+        return;
+      }
+      const list = get()[LIST[kind]] as { id: string; number: string }[];
+      const prev = list.find((x) => x.id === id)?.number;
+      if (!prev || prev === saved.number) return;
+      // Another user took this number first: use the server's, and keep links by number right.
+      const next = String(saved.number);
+      set((s) => ({
+        [LIST[kind]]: (s[LIST[kind]] as { id: string; number: string }[]).map((x) => (x.id === id ? { ...x, number: next } : x)),
+        ...(kind === "order"
           ? {
-              ...o,
-              lines,
-              status: full ? "delivered" : "partially_delivered",
-              deliveries: [...o.deliveries, number],
-              activities: [act(`a${Date.now()}`, now(), user, "status", `Delivery ${number} posted · ${qty} nos · stock moved out of FGS`), ...o.activities],
+              deliveries: s.deliveries.map((d) => (d.soNumber === prev ? { ...d, soNumber: next } : d)),
+              quotations: s.quotations.map((q) => (q.salesOrder === prev ? { ...q, salesOrder: next } : q)),
             }
-          : o,
-      ),
-    }));
-    return number;
-  },
-  linkWorkOrders: (id, wos, user) =>
-    set((s) => ({
-      orders: s.orders.map((o) =>
-        o.id === id
-          ? {
-              ...o,
-              workOrders: [...o.workOrders, ...wos],
-              activities: [act(`a${Date.now()}`, now(), user, "system", `Production plan generated · ${wos.join(", ")}`), ...o.activities],
-            }
-          : o,
-      ),
-    })),
-  convertQuotation: (qid, user) => {
-    const q = get().quotations.find((x) => x.id === qid)!;
-    const so = get().addOrder(
-      {
-        customerId: q.customerId,
-        date: TODAY,
-        deliveryDate: "2026-10-30",
-        customerPo: "",
-        status: "draft",
-        lines: [{ id: "l1", itemId: "i12", qty: Math.round(q.amount / 1.18 / 310), rate: 310, discountPct: 0, delivered: 0, invoiced: 0 }],
-        paymentTermsDays: partyById(q.customerId).paymentTermsDays,
-        notes: `From quotation ${q.number}`,
-      },
-      user,
-    );
-    set((s) => ({ quotations: s.quotations.map((x) => (x.id === qid ? { ...x, status: "accepted", salesOrder: so.number } : x)) }));
-    return so;
-  },
-}));
+          : {}),
+      }) as Partial<SalesState>);
+    },
+    onError: () => void get().loadTenant().catch(() => undefined),
+  });
+  const save = (kind: Kind, record: { id: string }) => sync(kind, record.id);
+  const saveOrder = (id: string) => {
+    const o = get().orders.find((x) => x.id === id);
+    if (o) save("order", o);
+  };
+
+  return {
+    ...demoState(),
+
+    loadTenant: async () => {
+      const data = await tenantApi<{ customers: Party[]; quotations: Quotation[]; orders: SalesOrder[]; deliveries: DeliveryChallan[] }>("sales", "");
+      setRuntimeParties("sales", data.customers);
+      set({ mode: "api", loaded: true, ...data });
+    },
+
+    resetToDemo: () => {
+      setRuntimeParties("sales", []);
+      set(demoState());
+    },
+
+    addCustomer: (c) => {
+      const customer: Party = {
+        ...c,
+        id: newId("cus"),
+        code: nextNumber(get().customers.map((x) => x.code), "C-", 4),
+        type: ["customer"],
+        outstanding: 0,
+      };
+      set((s) => ({ customers: [...s.customers, customer] }));
+      if (get().mode === "api") setRuntimeParties("sales", get().customers);
+      save("customer", customer);
+      return customer;
+    },
+
+    updateCustomer: (id, c) => {
+      set((s) => ({ customers: s.customers.map((x) => (x.id === id ? { ...x, ...c } : x)) }));
+      if (get().mode === "api") setRuntimeParties("sales", get().customers);
+      const updated = get().customers.find((x) => x.id === id);
+      if (updated) save("customer", updated);
+    },
+
+    addQuotation: (q) => {
+      const quotation: Quotation = { ...q, id: newId("qt"), number: nextNumber(get().quotations.map((x) => x.number), `QT-${q.date.slice(0, 4)}-`, 5) };
+      set((s) => ({ quotations: [quotation, ...s.quotations] }));
+      save("quotation", quotation);
+      return quotation;
+    },
+
+    setQuoteStatus: (id, status) => {
+      set((s) => ({ quotations: s.quotations.map((q) => (q.id === id ? { ...q, status } : q)) }));
+      const q = get().quotations.find((x) => x.id === id);
+      if (q) save("quotation", q);
+    },
+
+    addOrder: (o, user) => {
+      const n = get().nextSo;
+      const number = get().mode === "api" ? nextNumber(get().orders.map((x) => x.number), `SO-${o.date.slice(0, 4)}-`, 5) : `SO-2026-${String(n).padStart(5, "0")}`;
+      const so: SalesOrder = {
+        ...o,
+        id: get().mode === "api" ? newId("so") : `so${Date.now()}`,
+        number,
+        workOrders: [],
+        deliveries: [],
+        invoices: [],
+        activities: [act(`a${Date.now()}`, now(), user, "created", "Sales order created")],
+      };
+      set((s) => ({ orders: [so, ...s.orders], nextSo: n + 1 }));
+      save("order", so);
+      return so;
+    },
+
+    updateOrder: (id, patch) => {
+      set((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, ...patch } : o)) }));
+      saveOrder(id);
+    },
+
+    setStatus: (id, status, user, text, kind = "status") => {
+      set((s) => ({
+        orders: s.orders.map((o) =>
+          o.id === id ? { ...o, status, activities: [act(`a${Date.now()}`, now(), user, kind, text), ...o.activities] } : o,
+        ),
+      }));
+      saveOrder(id);
+    },
+
+    logNote: (id, user, text) => {
+      set((s) => ({
+        orders: s.orders.map((o) => (o.id === id ? { ...o, activities: [act(`a${Date.now()}`, now(), user, "note", text), ...o.activities] } : o)),
+      }));
+      saveOrder(id);
+    },
+
+    deliver: (id, qtyByLine, vehicle, user) => {
+      const so = get().orders.find((o) => o.id === id)!;
+      const number =
+        get().mode === "api"
+          ? nextNumber(get().deliveries.map((d) => d.number), `DC/${fyLabel(TODAY)}/`, 4)
+          : `DC/26-27/0${get().deliveries.length + 384}`;
+      const lines = so.lines.map((l) => ({ ...l, delivered: l.delivered + (qtyByLine[l.id] ?? 0) }));
+      const full = lines.every((l) => l.delivered >= l.qty);
+      const qty = Object.values(qtyByLine).reduce((a, b) => a + b, 0);
+      const value = so.lines.reduce((a, l) => a + (qtyByLine[l.id] ?? 0) * l.rate * (1 - l.discountPct / 100), 0);
+      const delivery: DeliveryChallan = { id: get().mode === "api" ? newId("dc") : `d${Date.now()}`, number, soNumber: so.number, customerId: so.customerId, date: TODAY, vehicle, status: "posted", qty, value, invoiced: false };
+      set((s) => ({
+        deliveries: [delivery, ...s.deliveries],
+        orders: s.orders.map((o) =>
+          o.id === id
+            ? {
+                ...o,
+                lines,
+                status: full ? "delivered" : "partially_delivered",
+                deliveries: [...o.deliveries, number],
+                activities: [act(`a${Date.now()}`, now(), user, "status", `Delivery ${number} posted · ${qty} nos · stock moved out of FGS`), ...o.activities],
+              }
+            : o,
+        ),
+      }));
+      save("delivery", delivery);
+      saveOrder(id);
+      return number;
+    },
+
+    linkWorkOrders: (id, wos, user) => {
+      set((s) => ({
+        orders: s.orders.map((o) =>
+          o.id === id
+            ? {
+                ...o,
+                workOrders: [...o.workOrders, ...wos],
+                activities: [act(`a${Date.now()}`, now(), user, "system", `Production plan generated · ${wos.join(", ")}`), ...o.activities],
+              }
+            : o,
+        ),
+      }));
+      saveOrder(id);
+    },
+
+    markDeliveryInvoiced: (id) => {
+      set((s) => ({ deliveries: s.deliveries.map((d) => (d.id === id ? { ...d, invoiced: true } : d)) }));
+      const d = get().deliveries.find((x) => x.id === id);
+      if (d) save("delivery", d);
+    },
+
+    convertQuotation: (qid, user) => {
+      const q = get().quotations.find((x) => x.id === qid)!;
+      // Quotations made in the app carry their lines; older sample quotations only have a total.
+      const lines: SOLine[] = q.lines?.length
+        ? q.lines.map((l, i) => ({ id: `l${i + 1}`, itemId: l.itemId, qty: l.qty, rate: l.rate, discountPct: l.discountPct, delivered: 0, invoiced: 0 }))
+        : [{ id: "l1", itemId: "i12", qty: Math.round(q.amount / 1.18 / 310), rate: 310, discountPct: 0, delivered: 0, invoiced: 0 }];
+      const so = get().addOrder(
+        {
+          customerId: q.customerId,
+          date: TODAY,
+          deliveryDate: TODAY > q.validTill ? TODAY : q.validTill,
+          customerPo: q.reference ?? "",
+          status: "draft",
+          lines,
+          paymentTermsDays: partyById(q.customerId).paymentTermsDays,
+          notes: `From quotation ${q.number}`,
+        },
+        user,
+      );
+      set((s) => ({ quotations: s.quotations.map((x) => (x.id === qid ? { ...x, status: "accepted", salesOrder: so.number } : x)) }));
+      const updated = get().quotations.find((x) => x.id === qid);
+      if (updated) save("quotation", updated);
+      return so;
+    },
+  };
+});
+
+/** Customers for pick-lists and the Customers page (the tenant's own, or the sample ones). */
+export const useCustomers = () => useSales((s) => s.customers);

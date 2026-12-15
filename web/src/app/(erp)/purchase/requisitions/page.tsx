@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FileOutput, X } from "lucide-react";
@@ -7,11 +8,14 @@ import { toast } from "sonner";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { Badge, StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Field, Input, Select } from "@/components/ui/form";
+import { Dialog } from "@/components/ui/overlay";
 import { ItemCell, useItemName } from "@/components/inventory/shared";
 import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
-import { type Requisition, usePurchase } from "@/lib/store/purchase";
+import { type Requisition, usePurchase, useVendors } from "@/lib/store/purchase";
 import { cn, daysBetween, formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
 
 const SOURCE = {
@@ -27,6 +31,7 @@ export default function RequisitionsPage() {
   const orders = usePurchase((s) => s.orders);
   const items = useInventory((s) => s.items);
   const { convertPRs, cancelPR } = usePurchase.getState();
+  const [creating, setCreating] = React.useState(false);
   const name = useItemName();
   const it = (id: string) => items.find((i) => i.id === id)!;
 
@@ -88,8 +93,12 @@ export default function RequisitionsPage() {
   };
 
   return (
+    <>
+    <NewRequisitionDialog open={creating} onOpenChange={setCreating} />
     <ListPage
       title="Purchase requisitions"
+      onNew={() => setCreating(true)}
+      newLabel="New requisition"
       crumbs={[{ label: "Purchase", href: "/purchase/orders" }, { label: "Requisitions" }]}
       rows={prs}
       columns={columns}
@@ -126,5 +135,73 @@ export default function RequisitionsPage() {
         </div>
       }
     />
+    </>
+  );
+}
+
+function NewRequisitionDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const role = useRole();
+  const items = useInventory((s) => s.items);
+  const name = useItemName();
+  const vendors = useVendors().filter((v) => v.type.includes("vendor"));
+  const buyable = items.filter((i) => i.type === "raw" || i.type === "consumable");
+  const blank = { itemId: "", qty: "", requiredBy: new Date(Date.parse(TODAY) + 7 * 864e5).toISOString().slice(0, 10), vendorId: "", note: "" };
+  const [f, setF] = React.useState(blank);
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const item = items.find((i) => i.id === f.itemId);
+
+  const submit = () => {
+    const e: Record<string, string> = {};
+    const qty = Number(f.qty);
+    if (!f.itemId) e.item = "Select an item";
+    if (!(qty > 0)) e.qty = "Enter a quantity";
+    if (!f.requiredBy) e.requiredBy = "Required";
+    else if (f.requiredBy < TODAY) e.requiredBy = "Cannot be in the past";
+    if (!f.vendorId) e.vendor = vendors.length ? "Select a vendor" : "Add a vendor first (Purchase → Vendors)";
+    setErrors(e);
+    if (Object.keys(e).length) return;
+    const pr = usePurchase.getState().addRequisition({ itemId: f.itemId, qty, requiredBy: f.requiredBy, vendorId: f.vendorId, sourceRef: f.note.trim() }, role.user);
+    toast.success(`${pr.number} raised`, { description: "Select it and choose Convert to PO when ready" });
+    setF(blank);
+    onOpenChange(false);
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="New purchase requisition"
+      description="Ask for material to be bought. Open requisitions are converted to purchase orders."
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" onClick={submit}>Raise requisition</Button>
+        </>
+      }
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Item" required layout="vertical" error={errors.item} className="sm:col-span-2" htmlFor="pr-item">
+          <Select id="pr-item" value={f.itemId} onChange={(e) => setF((x) => ({ ...x, itemId: e.target.value }))} aria-invalid={!!errors.item}>
+            <option value="">Select item…</option>
+            {buyable.map((i) => <option key={i.id} value={i.id}>{i.code} — {name(i.id)}</option>)}
+          </Select>
+        </Field>
+        <Field label={`Quantity${item ? ` (${item.uom})` : ""}`} required layout="vertical" error={errors.qty} htmlFor="pr-qty">
+          <Input id="pr-qty" type="number" min={0} className="tabular" value={f.qty} onChange={(e) => setF((x) => ({ ...x, qty: e.target.value }))} aria-invalid={!!errors.qty} />
+        </Field>
+        <Field label="Required by" required layout="vertical" error={errors.requiredBy} htmlFor="pr-date">
+          <Input id="pr-date" type="date" value={f.requiredBy} onChange={(e) => setF((x) => ({ ...x, requiredBy: e.target.value }))} aria-invalid={!!errors.requiredBy} />
+        </Field>
+        <Field label="Suggested vendor" required layout="vertical" error={errors.vendor} className="sm:col-span-2" htmlFor="pr-vendor">
+          <Select id="pr-vendor" value={f.vendorId} onChange={(e) => setF((x) => ({ ...x, vendorId: e.target.value }))} aria-invalid={!!errors.vendor}>
+            <option value="">Select vendor…</option>
+            {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Reason / reference" layout="vertical" className="sm:col-span-2" htmlFor="pr-note">
+          <Input id="pr-note" value={f.note} maxLength={120} placeholder="e.g. Low stock for SO-2026-00012" onChange={(e) => setF((x) => ({ ...x, note: e.target.value }))} />
+        </Field>
+      </div>
+    </Dialog>
   );
 }

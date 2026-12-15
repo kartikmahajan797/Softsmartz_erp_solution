@@ -22,7 +22,7 @@ export default function DeliveriesPage() {
     const so = orders.find((o) => o.number === d.soNumber);
     const line = so?.lines.find((l) => Math.abs(d.value / d.qty - l.rate * (1 - l.discountPct / 100)) < 1) ?? so?.lines[0];
     const inv = create({ number: d.number, soNumber: d.soNumber, customerId: d.customerId, qty: d.qty, value: d.value, vehicle: d.vehicle, itemId: line?.itemId ?? "i9", discountPct: line?.discountPct ?? 0 });
-    useSales.setState((s) => ({ deliveries: s.deliveries.map((x) => (x.id === d.id ? { ...x, invoiced: true } : x)) }));
+    useSales.getState().markDeliveryInvoiced(d.id);
     toast.success(`Draft invoice ${inv.number} created`, { description: `From ${d.number} · review and post`, action: { label: "Open", onClick: () => router.push(`/finance/invoices/${inv.id}`) } });
     return inv;
   };

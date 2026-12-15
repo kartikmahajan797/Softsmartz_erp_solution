@@ -4,6 +4,7 @@ import type { FastifyReply } from "fastify";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { verify } from "argon2";
 import { Database } from "./database";
+import { tenantFeatures } from "./entitlements";
 import type { RequestWithCookies } from "./platform-guard";
 
 /* Sign-in for tenant (ERP) users with the passwords set from the super-admin console. */
@@ -64,7 +65,9 @@ export class TenantAuthController {
   private async identity(token: string) {
     const r = await this.database.pool.query(
       `SELECT u.id, u.name, u.email, u.role, t.id AS "tenantId", t.payload->>'name' AS "tenantName",
-              t.payload->>'shortName' AS "tenantShortName", t.payload->>'status' AS "tenantStatus"
+              t.payload->>'shortName' AS "tenantShortName", t.payload->>'status' AS "tenantStatus",
+              t.payload->>'plan' AS "tenantPlan", t.payload->'overrides' AS "tenantOverrides",
+              t.payload->>'gstin' AS "tenantGstin", t.payload->>'state' AS "tenantState", t.payload->>'city' AS "tenantCity"
        FROM tenant_sessions s
        JOIN tenant_users u ON u.id = s.user_id
        JOIN platform_tenants t ON t.id = u.tenant_id
@@ -75,7 +78,9 @@ export class TenantAuthController {
     if (!row) throw new UnauthorizedException();
     return {
       user: { id: row.id, name: row.name, email: row.email, role: row.role },
-      tenant: { id: row.tenantId, name: row.tenantName, shortName: row.tenantShortName, status: row.tenantStatus },
+      tenant: { id: row.tenantId, name: row.tenantName, shortName: row.tenantShortName, status: row.tenantStatus, plan: row.tenantPlan, gstin: row.tenantGstin, state: row.tenantState, city: row.tenantCity },
+      // Modules this tenant may use, as set by super admin (plan + per-tenant overrides).
+      features: await tenantFeatures(this.database.pool, row.tenantPlan, row.tenantOverrides),
     };
   }
 }

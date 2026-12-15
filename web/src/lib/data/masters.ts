@@ -169,6 +169,42 @@ export const shifts = [
 ];
 
 export const itemById = (id: string) => items.find((i) => i.id === id)!;
-export const partyById = (id: string) => parties.find((p) => p.id === id)!;
+/* ---------- Runtime masters (signed-in tenant) ---------- */
+
+/** GST state codes (first two digits of a GSTIN). */
+export const GST_STATES: [string, string][] = [
+  ["35", "Andaman and Nicobar Islands"], ["37", "Andhra Pradesh"], ["12", "Arunachal Pradesh"], ["18", "Assam"], ["10", "Bihar"],
+  ["04", "Chandigarh"], ["22", "Chhattisgarh"], ["26", "Dadra and Nagar Haveli and Daman and Diu"], ["07", "Delhi"], ["30", "Goa"],
+  ["24", "Gujarat"], ["06", "Haryana"], ["02", "Himachal Pradesh"], ["01", "Jammu and Kashmir"], ["20", "Jharkhand"],
+  ["29", "Karnataka"], ["32", "Kerala"], ["38", "Ladakh"], ["31", "Lakshadweep"], ["23", "Madhya Pradesh"], ["27", "Maharashtra"],
+  ["14", "Manipur"], ["17", "Meghalaya"], ["15", "Mizoram"], ["13", "Nagaland"], ["21", "Odisha"], ["34", "Puducherry"],
+  ["03", "Punjab"], ["08", "Rajasthan"], ["11", "Sikkim"], ["33", "Tamil Nadu"], ["36", "Telangana"], ["16", "Tripura"],
+  ["09", "Uttar Pradesh"], ["05", "Uttarakhand"], ["19", "West Bengal"],
+];
+export const stateName = (code: string) => GST_STATES.find(([c]) => c === code)?.[1] ?? "";
+
+/** Parties loaded for the signed-in tenant, per module (customers, vendors). Looked up before the sample parties. */
+const runtimeSources = new Map<string, Party[]>();
+let runtimeParties: Party[] = [];
+export function setRuntimeParties(source: string, list: Party[]) {
+  runtimeSources.set(source, list);
+  runtimeParties = [...runtimeSources.values()].flat();
+}
+
+const DEMO_COMPANY = { ...company };
+/** Use the signed-in tenant's own name and GST state (decides CGST+SGST vs IGST); null restores the sample company. */
+export function applyTenantCompany(t: { name: string; shortName: string; gstin?: string; state?: string } | null) {
+  if (!t) {
+    Object.assign(company, DEMO_COMPANY);
+    return;
+  }
+  const code = t.gstin && /^\d{2}/.test(t.gstin) ? t.gstin.slice(0, 2) : DEMO_COMPANY.stateCode;
+  Object.assign(company, { name: t.name, shortName: t.shortName, gstin: t.gstin ?? "", stateCode: code, state: t.state || stateName(code) });
+}
+
+const UNKNOWN_PARTY: Party = { id: "", code: "—", name: "Unknown party", type: [], gstin: "", state: "", stateCode: "", city: "", contact: "", phone: "", paymentTermsDays: 0, outstanding: 0 };
+
+export const partyById = (id: string): Party =>
+  runtimeParties.find((p) => p.id === id) ?? parties.find((p) => p.id === id) ?? { ...UNKNOWN_PARTY, id };
 export const wcById = (id: string) => workCentres.find((w) => w.id === id)!;
 export const whById = (id: string) => warehouses.find((w) => w.id === id)!;

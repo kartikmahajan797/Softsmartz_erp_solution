@@ -39,14 +39,10 @@ import {
   type PlanKey,
   type Tenant,
   planPrice,
-<<<<<<< HEAD
-  PLATFORM_USER,
+  currentStaffName,
   type CompanyContact,
   type TenantAddress,
   STAGES,
-=======
-  currentStaffName, STAGES,
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
   type SubscriptionInvoice,
   type SupportGrant,
   type TenantStage,
@@ -99,33 +95,23 @@ export default function TenantDetailPage() {
   const suspended = t.status === "suspended";
 
   const resendInvite = () => {
-<<<<<<< HEAD
-    resendInviteAction(t.id, PLATFORM_USER.name);
-    toast.success("Activation link prepared again", { description: "Demo only — no email or WhatsApp was sent." });
+    resendInviteAction(t.id, currentStaffName());
+    toast.success("Invite re-sent", { description: `${t.owner.email} · also on WhatsApp ${t.owner.phone}` });
   };
 
   const exportDemoRecord = () => {
-    downloadCsv(`${t.code.toLowerCase()}-demo-tenant.csv`, ["Field", "Value"], [
+    downloadCsv(`${t.code.toLowerCase()}-tenant.csv`, ["Field", "Value"], [
       ["Legal name", t.name], ["Short name", t.shortName], ["GSTIN", t.gstin], ["City", t.city], ["State", t.state],
       ["Address line 1", t.address?.line1 ?? ""], ["Address line 2", t.address?.line2 ?? ""], ["PIN code", t.address?.postalCode ?? ""],
       ["Company contact", t.companyContact?.name ?? ""], ["Company email", t.companyContact?.email ?? ""], ["Company phone", t.companyContact?.phone ?? ""],
       ["Primary admin", t.owner.name], ["Primary admin email", t.owner.email], ["Plan", plans[t.plan].name], ["Template", TEMPLATES[t.template].label],
     ]);
-    toast.success("Demo tenant summary downloaded", { description: "This CSV contains the platform record only." });
-  };
-
-  const openSession = (g: SupportGrant) => {
-    startImpersonation(g.id, PLATFORM_USER.name);
-    toast(`Demo support session started in ${t.shortName}`, { description: `${g.scope === "read_only" ? "Read-only" : "Configure"} mode until ${formatDateTime(g.until)} · no backend access controls are enforced` });
-=======
-    log(currentStaffName(), "tenant.invite.resent", `Owner invite re-sent to ${t.owner.email}`, t.id);
-    toast.success("Invite re-sent", { description: `${t.owner.email} · also on WhatsApp ${t.owner.phone}` });
+    toast.success("Tenant summary downloaded", { description: "This CSV contains the platform record only." });
   };
 
   const openSession = (g: SupportGrant) => {
     startImpersonation(g.id, currentStaffName());
     toast(`Support session started in ${t.shortName}`, { description: `${g.scope === "read_only" ? "Read-only" : "Configure"} access until ${formatDateTime(g.until)} · every action is audited` });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
     router.push("/dashboard");
   };
 
@@ -239,13 +225,8 @@ export default function TenantDetailPage() {
                     <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-surface-3">
                       <div className="h-full rounded-full bg-primary-600 transition-[width]" style={{ width: `${progress}%` }} />
                     </div>
-<<<<<<< HEAD
-                    <Field label="Stage (demo status)" layout="vertical" htmlFor="stg" className="mb-3">
-                      <Select id="stg" value={t.stage} onChange={(e) => { setStage(t.id, e.target.value as TenantStage, PLATFORM_USER.name); toast.success("Stage updated"); }}>
-=======
                     <Field label="Stage" layout="vertical" htmlFor="stg" className="mb-3">
                       <Select id="stg" value={t.stage} onChange={(e) => { setStage(t.id, e.target.value as TenantStage, currentStaffName()); toast.success("Stage updated"); }}>
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
                         {STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                         <option value="churned">Churned</option>
                       </Select>
@@ -520,13 +501,8 @@ export default function TenantDetailPage() {
         plans={plans}
         planPriceFor={(key, cycle) => planPrice(key, cycle, plans)}
         onConfirm={(plan, cycle) => {
-<<<<<<< HEAD
-          updateTenant(t.id, { plan, cycle }, PLATFORM_USER.name, "tenant.plan", `Changed plan to ${plans[plan].name} (${cycle})`);
-          toast.success(`Plan changed to ${plans[plan].name}`, { description: "Demo entitlements and summaries updated; no invoice was generated." });
-=======
-          updateTenant(t.id, { plan, cycle }, currentStaffName(), "tenant.plan", `Changed plan to ${PLANS[plan].name} (${cycle})`);
-          toast.success(`Plan changed to ${PLANS[plan].name}`, { description: "Entitlements applied immediately; proration on next invoice" });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
+          updateTenant(t.id, { plan, cycle }, currentStaffName(), "tenant.plan", `Changed plan to ${plans[plan].name} (${cycle})`);
+          toast.success(`Plan changed to ${plans[plan].name}`, { description: "Entitlements applied immediately; proration on next invoice" });
           setPlanOpen(false);
         }}
       />
@@ -536,7 +512,7 @@ export default function TenantDetailPage() {
         onOpenChange={setEditOpen}
         tenant={t}
         onSave={(patch) => {
-          updateTenant(t.id, patch, PLATFORM_USER.name, "tenant.details", `Updated company and primary-admin details for ${t.shortName}`);
+          updateTenant(t.id, patch, currentStaffName(), "tenant.details", `Updated company and primary-admin details for ${t.shortName}`);
           toast.success("Tenant details saved");
           setEditOpen(false);
         }}
@@ -572,13 +548,8 @@ export default function TenantDetailPage() {
         onOpenChange={setOffboardOpen}
         name={t.shortName}
         onConfirm={() => {
-<<<<<<< HEAD
-          updateTenant(t.id, { status: "offboarding" }, PLATFORM_USER.name, "tenant.offboard", `Started offboarding ${t.shortName}`);
-          toast("Demo offboarding status saved", { description: "No export or data deletion is performed." });
-=======
           updateTenant(t.id, { status: "offboarding" }, currentStaffName(), "tenant.offboard", `Started offboarding ${t.shortName}`);
           toast("Offboarding started", { description: "Full export generated for the owner; deletion scheduled 30 days after confirmation" });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
           setOffboardOpen(false);
         }}
       />
@@ -590,13 +561,8 @@ export default function TenantDetailPage() {
         onSubmit={(scope, reason, hours) => {
           const from = new Date();
           const until = new Date(from.getTime() + hours * 3600e3);
-<<<<<<< HEAD
-          requestGrant({ tenantId: t.id, scope, reason, from: from.toISOString().slice(0, 19), until: until.toISOString().slice(0, 19), requestedBy: PLATFORM_USER.name });
-          toast.success("Support request saved", { description: "Demo only — the tenant owner is not notified automatically." });
-=======
           requestGrant({ tenantId: t.id, scope, reason, from: localDateTime(from), until: localDateTime(until), requestedBy: currentStaffName() });
           toast.success("Access requested", { description: `${t.owner.name} gets an in-app and WhatsApp prompt to approve` });
->>>>>>> 093c36d (Refactor code structure and remove redundant sections for improved readability and maintainability)
           setGrantOpen(false);
         }}
       />

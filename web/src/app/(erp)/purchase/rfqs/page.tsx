@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { MsmeBadge } from "@/components/inventory/shared";
-import { itemById, items, parties, partyById } from "@/lib/data/masters";
+import { itemById, items, partyById } from "@/lib/data/masters";
+import { useVendors } from "@/lib/store/purchase";
 import { useRole } from "@/lib/store/app";
 import { lowestVendor, quoteResponded, RFQ_STATUS, quoteTotal, type Rfq, type RfqLine, useRfq } from "@/lib/store/rfq";
 import { cn, daysBetween, formatDate, formatINR, TODAY } from "@/lib/utils";
@@ -162,7 +163,7 @@ export default function RfqListPage() {
 function NewRfqDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (id: string) => void }) {
   const role = useRole();
   const add = useRfq((s) => s.add);
-  const vendors = parties.filter((p) => p.type.includes("vendor"));
+  const vendors = useVendors().filter((p) => p.type.includes("vendor"));
   const buyable = items.filter((i) => i.type === "raw" || i.type === "consumable");
   const [title, setTitle] = React.useState("");
   const [due, setDue] = React.useState("2026-10-07");

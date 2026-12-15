@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Mail, MessageCircle, Phone, ShoppingCart, Star } from "lucide-react";
+import { Mail, MessageCircle, Pencil, Phone, ShoppingCart, Star } from "lucide-react";
 import { toast } from "sonner";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
@@ -10,19 +10,22 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/overlay";
 import { MsmeBadge } from "@/components/inventory/shared";
-import { company, type Party, parties } from "@/lib/data/masters";
+import { PartyDialog } from "@/components/erp/party-dialog";
+import { company, type Party } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { poTotals, usePurchase } from "@/lib/store/purchase";
+import { poTotals, usePurchase, useVendors } from "@/lib/store/purchase";
 import { formatDate, formatINR, formatLakh } from "@/lib/utils";
-
-const vendors = parties.filter((p) => p.type.includes("vendor") || p.type.includes("job_worker"));
 
 export default function VendorsPage() {
   const role = useRole();
   const router = useRouter();
   const orders = usePurchase((s) => s.orders);
   const receipts = usePurchase((s) => s.receipts);
-  const [open, setOpen] = React.useState<Party | null>(null);
+  const vendors = useVendors();
+  const [openId, setOpenId] = React.useState<string | null>(null);
+  const open = vendors.find((v) => v.id === openId) ?? null;
+  /** null: closed · "new": create · otherwise the id of the vendor being edited. */
+  const [editing, setEditing] = React.useState<string | null>(null);
 
   const stats = (v: Party) => {
     const pos = orders.filter((o) => o.vendorId === v.id);
@@ -71,8 +74,9 @@ export default function VendorsPage() {
         columns={columns}
         search={(v) => `${v.code} ${v.name} ${v.gstin} ${v.city} ${v.contact}`}
         placeholder="Search name, GSTIN, city, contact…"
-        onRowClick={setOpen}
-        onNew={() => toast("Vendor creation: GSTIN lookup via GSP fills name and address (demo)")}
+        onRowClick={(v) => setOpenId(v.id)}
+        onNew={() => setEditing("new")}
+        newLabel="New vendor"
         filters={[
           { key: "msme", label: "MSME suppliers", group: "m", test: (v) => !!v.msme },
           { key: "jw", label: "Job-workers", group: "t", test: (v) => v.type.includes("job_worker") },
@@ -86,12 +90,13 @@ export default function VendorsPage() {
       />
       <Sheet
         open={!!open}
-        onOpenChange={(o) => !o && setOpen(null)}
+        onOpenChange={(o) => !o && setOpenId(null)}
         width={500}
         title={open?.name ?? ""}
         footer={
           open && (
             <>
+              <Button onClick={() => setEditing(open.id)}><Pencil /> Edit</Button>
               <Button onClick={() => toast.success(`WhatsApp opened for ${open.contact}`)}><MessageCircle /> WhatsApp</Button>
               <Button variant="primary" onClick={() => router.push("/purchase/orders/new")}><ShoppingCart /> New PO</Button>
             </>
@@ -144,6 +149,27 @@ export default function VendorsPage() {
           </div>
         )}
       </Sheet>
+
+      <PartyDialog
+        kind="vendor"
+        key={editing ?? "closed"}
+        open={editing !== null}
+        party={editing && editing !== "new" ? vendors.find((x) => x.id === editing) : undefined}
+        onClose={() => setEditing(null)}
+        onSave={(input, existing) => {
+          const store = usePurchase.getState();
+          if (existing) {
+            store.updateVendor(existing.id, input);
+            return { ...existing, ...input };
+          }
+          return store.addVendor(input);
+        }}
+        onSaved={(saved, isNew) => {
+          setEditing(null);
+          setOpenId(saved.id);
+          toast.success(isNew ? `${saved.name} added` : "Vendor updated");
+        }}
+      />
     </>
   );
 }

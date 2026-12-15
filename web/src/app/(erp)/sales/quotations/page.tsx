@@ -14,8 +14,7 @@ import { useRole } from "@/lib/store/app";
 import { type Quotation, useSales } from "@/lib/store/sales";
 import { cn, daysBetween, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
-const setQuoteStatus = (id: string, status: Quotation["status"]) =>
-  useSales.setState((s) => ({ quotations: s.quotations.map((q) => (q.id === id ? { ...q, status } : q)) }));
+const setQuoteStatus = (id: string, status: Quotation["status"]) => useSales.getState().setQuoteStatus(id, status);
 
 function Validity({ q }: { q: Quotation }) {
   if (q.status !== "sent" && q.status !== "draft") return <span className="text-ink-3">{formatDate(q.validTill)}</span>;

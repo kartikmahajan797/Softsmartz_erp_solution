@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { useMemo } from "react";
+import { moduleEnabled } from "@/lib/entitlements";
 
 /** Roles from architecture §5.1. Switchable in the user menu to demo RBAC. */
 export type RoleKey = "owner" | "manager" | "production" | "store" | "accountant" | "sales";
@@ -80,14 +82,24 @@ export interface Notification {
   read: boolean;
 }
 
+/** A tenant user signed in through the API, with the modules super admin enabled for the tenant. */
+export interface TenantSession {
+  user: { id: string; name: string; email: string; role: RoleKey };
+  tenant: { id: string; name: string; shortName: string; status: string; plan?: string };
+  features: string[];
+}
+
 interface AppState {
   role: RoleKey;
   signedIn: boolean;
+  /** Set for API sign-ins; null for the demo accounts. */
+  session: TenantSession | null;
   sidebarCollapsed: boolean;
   lang: "en" | "hi";
   notifications: Notification[];
   setRole: (r: RoleKey) => void;
-  signIn: (r: RoleKey) => void;
+  signIn: (r: RoleKey, session?: TenantSession | null) => void;
+  setSession: (session: TenantSession) => void;
   signOut: () => void;
   toggleSidebar: () => void;
   setLang: (l: "en" | "hi") => void;
@@ -109,12 +121,15 @@ export const useApp = create<AppState>()(
     (set) => ({
       role: "owner",
       signedIn: false,
+      session: null,
       sidebarCollapsed: false,
       lang: "en",
       notifications: seedNotifications,
-      setRole: (role) => set({ role }),
-      signIn: (role) => set({ role, signedIn: true }),
-      signOut: () => set({ signedIn: false }),
+      // An API session's role comes from the server; it cannot be switched locally.
+      setRole: (role) => set((s) => (s.session ? {} : { role })),
+      signIn: (role, session = null) => set({ role, session, signedIn: true }),
+      setSession: (session) => set({ session, role: session.user.role in ROLES ? session.user.role : "owner" }),
+      signOut: () => set({ signedIn: false, session: null }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setLang: (lang) => set({ lang }),
       markAllRead: () => set((s) => ({ notifications: s.notifications.map((n) => ({ ...n, read: true })) })),
@@ -127,8 +142,30 @@ export const useApp = create<AppState>()(
           ],
         })),
     }),
-    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, signedIn: s.signedIn, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang }) },
+    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, signedIn: s.signedIn, session: s.session, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang }) },
   ),
 );
 
-export const useRole = () => ROLES[useApp((s) => s.role)];
+/** Features enabled for the signed-in tenant, or null for demo sign-ins (no tenant limits). */
+export const useFeatures = () => useApp((s) => s.session?.features ?? null);
+
+/**
+ * The signed-in user's role. For API sign-ins, modules are limited to what super admin enabled
+ * for the tenant, and the name/email are the real user's.
+ */
+export function useRole(): RoleDef {
+  const role = useApp((s) => s.role);
+  const session = useApp((s) => s.session);
+  return useMemo(() => {
+    const base = ROLES[role];
+    if (!session) return base;
+    const name = session.user.name;
+    return {
+      ...base,
+      user: name,
+      email: session.user.email,
+      initials: name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || base.initials,
+      modules: base.modules.filter((m) => moduleEnabled(m, session.features)),
+    };
+  }, [role, session]);
+}

@@ -2,7 +2,9 @@
 
 import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
-import { company, itemById, partyById } from "@/lib/data/masters";
+import { company, itemById, type Party, parties, partyById, setRuntimeParties } from "@/lib/data/masters";
+import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
+import { useApp } from "@/lib/store/app";
 import { TODAY } from "@/lib/utils";
 
 /* ---------------- Types ---------------- */
@@ -119,7 +121,7 @@ export function taxSplit(vendorId: string, lines: { itemId: string; amount: numb
   const interstate = partyById(vendorId).stateCode !== company.stateCode;
   let taxable = 0;
   let tax = 0;
-  lines.forEach((l) => {
+  lines.filter((l) => l.itemId && itemById(l.itemId)).forEach((l) => {
     taxable += l.amount;
     tax += (l.amount * itemById(l.itemId).gstRate) / 100;
   });
@@ -276,11 +278,27 @@ const seedBills: PurchaseBill[] = [
 
 /* ---------------- Store ---------------- */
 
+/** Fields entered when creating or editing a vendor. */
+export type VendorInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays" | "type"> & { msme?: boolean };
+
+type Kind = "vendor" | "requisition" | "order" | "receipt" | "bill";
+
 interface PurchaseState {
+  /** "demo": sample data in memory. "api": the signed-in tenant's own records, saved on the server. */
+  mode: "demo" | "api";
+  vendors: Party[];
   orders: PurchaseOrder[];
   requisitions: Requisition[];
   receipts: GRN[];
   bills: PurchaseBill[];
+  /** Load this tenant's purchase data; returns the RFQs for the RFQ store. */
+  loadTenant: () => Promise<unknown[]>;
+  resetToDemo: () => void;
+  /** Save a record of this store on the server (used by the RFQ store's award flow too). */
+  sync: (kind: Kind, id: string) => void;
+  addVendor: (v: VendorInput) => Party;
+  updateVendor: (id: string, v: VendorInput) => void;
+  addRequisition: (r: Pick<Requisition, "itemId" | "qty" | "requiredBy" | "vendorId" | "sourceRef">, user: string) => Requisition;
   addPO: (po: Omit<PurchaseOrder, "id" | "number" | "activities" | "grns" | "bills">, user: string) => PurchaseOrder;
   updatePO: (id: string, patch: Partial<PurchaseOrder>) => void;
   setPOStatus: (id: string, status: POStatus, user: string, text: string, kind?: Activity["kind"]) => void;
@@ -293,117 +311,243 @@ interface PurchaseState {
   updateBill: (id: string, patch: Partial<PurchaseBill>) => void;
   billAction: (id: string, status: BillStatus, user: string, text: string, kind?: Activity["kind"]) => void;
   addBill: (b: Omit<PurchaseBill, "id" | "number" | "activities">, user: string) => PurchaseBill;
+  /** Draft bill for a posted GRN: billed quantity and rate start at what was accepted and ordered. */
+  createBillFromGRN: (grnId: string, user: string) => PurchaseBill;
 }
 
 const stamp = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
 const pad = (n: number, w = 5) => String(n).padStart(w, "0");
+const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+/** Next number in a series, from the highest one already loaded (the server has the final say). */
+function nextNumber(existing: string[], prefix: string, width = 5) {
+  const n = existing.filter((x) => x.startsWith(prefix)).map((x) => Number(x.slice(prefix.length))).filter(Number.isFinite);
+  return `${prefix}${pad((n.length ? Math.max(...n) : 0) + 1, width)}`;
+}
 
-export const usePurchase = create<PurchaseState>()((set, get) => ({
+const demoState = () => ({
+  mode: "demo" as const,
+  vendors: parties.filter((p) => p.type.includes("vendor") || p.type.includes("job_worker")),
   orders: seedPOs,
   requisitions: seedPRs,
   receipts: seedGRNs,
   bills: seedBills,
+});
 
-  addPO: (po, user) => {
-    const n = Math.max(...get().orders.map((o) => Number(o.number.slice(-5)))) + 1;
-    const created: PurchaseOrder = { ...po, id: `po${Date.now()}`, number: `PO-2026-${pad(n)}`, grns: [], bills: [], activities: [act(`a${Date.now()}`, stamp(), user, "created", "Purchase order created")] };
-    set((s) => ({ orders: [created, ...s.orders] }));
-    return created;
-  },
-  updatePO: (id, patch) => set((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, ...patch } : o)) })),
-  setPOStatus: (id, status, user, text, kind = "status") =>
-    set((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, status, activities: [act(`a${Date.now()}`, stamp(), user, kind, text), ...o.activities] } : o)) })),
-  logPO: (id, user, text) =>
-    set((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, activities: [act(`a${Date.now()}`, stamp(), user, "note", text), ...o.activities] } : o)) })),
+export const usePurchase = create<PurchaseState>()((set, get) => {
+  const LIST = { vendor: "vendors", requisition: "requisitions", order: "orders", receipt: "receipts", bill: "bills" } as const;
+  const syncRecord = createRecordSync<Kind>({
+    base: "purchase",
+    enabled: () => get().mode === "api",
+    current: (kind, id) => (get()[LIST[kind]] as { id: string }[]).find((x) => x.id === id),
+    onSaved: (kind, id, saved) => {
+      if (kind === "vendor") {
+        set((s) => ({ vendors: s.vendors.map((v) => (v.id === id ? { ...v, code: String(saved.code) } : v)) }));
+        setRuntimeParties("purchase", get().vendors);
+        return;
+      }
+      const prev = (get()[LIST[kind]] as { id: string; number: string }[]).find((x) => x.id === id)?.number;
+      // Another user took this number first: reload, so every link by number is the server's.
+      if (prev && prev !== saved.number) void get().loadTenant().catch(() => undefined);
+    },
+    onError: () => void get().loadTenant().catch(() => undefined),
+  });
+  const id = (prefix: string, demo: string) => (get().mode === "api" ? newId(prefix) : `${demo}${Date.now()}`);
+  const numbers = (kind: "orders" | "requisitions" | "receipts" | "bills") => (get()[kind] as { number: string }[]).map((x) => x.number);
 
-  convertPRs: (ids, user) => {
-    const prs = get().requisitions.filter((r) => ids.includes(r.id) && r.status === "open");
-    const byVendor = new Map<string, Requisition[]>();
-    prs.forEach((r) => byVendor.set(r.vendorId, [...(byVendor.get(r.vendorId) ?? []), r]));
-    const created: string[] = [];
-    byVendor.forEach((rs, vendorId) => {
-      const po = get().addPO(
+  return {
+    ...demoState(),
+
+    loadTenant: async () => {
+      const data = await tenantApi<{ vendors: Party[]; requisitions: Requisition[]; rfqs: unknown[]; orders: PurchaseOrder[]; receipts: GRN[]; bills: PurchaseBill[] }>("purchase", "");
+      const { rfqs, ...rest } = data;
+      setRuntimeParties("purchase", rest.vendors);
+      set({ mode: "api", ...rest });
+      return rfqs;
+    },
+
+    resetToDemo: () => {
+      setRuntimeParties("purchase", []);
+      set(demoState());
+    },
+
+    sync: (kind, rid) => syncRecord(kind, rid),
+
+    addVendor: (v) => {
+      const vendor: Party = { ...v, id: id("ven", "v"), code: nextNumber(get().vendors.map((x) => x.code), "V-", 4), outstanding: 0 };
+      set((s) => ({ vendors: [...s.vendors, vendor] }));
+      if (get().mode === "api") setRuntimeParties("purchase", get().vendors);
+      syncRecord("vendor", vendor.id);
+      return vendor;
+    },
+
+    updateVendor: (vid, v) => {
+      set((s) => ({ vendors: s.vendors.map((x) => (x.id === vid ? { ...x, ...v } : x)) }));
+      if (get().mode === "api") setRuntimeParties("purchase", get().vendors);
+      syncRecord("vendor", vid);
+    },
+
+    addRequisition: (r, user) => {
+      const pr: Requisition = { ...r, id: id("pr", "pr"), number: nextNumber(numbers("requisitions"), `PR-${TODAY.slice(0, 4)}-`), date: TODAY, source: "manual", requestedBy: user, status: "open" };
+      set((s) => ({ requisitions: [pr, ...s.requisitions] }));
+      syncRecord("requisition", pr.id);
+      return pr;
+    },
+
+    addPO: (po, user) => {
+      const created: PurchaseOrder = { ...po, id: id("po", "po"), number: nextNumber(numbers("orders"), `PO-${po.date.slice(0, 4)}-`), grns: [], bills: [], activities: [act(`a${Date.now()}`, stamp(), user, "created", "Purchase order created")] };
+      set((s) => ({ orders: [created, ...s.orders] }));
+      syncRecord("order", created.id);
+      return created;
+    },
+    updatePO: (pid, patch) => {
+      set((s) => ({ orders: s.orders.map((o) => (o.id === pid ? { ...o, ...patch } : o)) }));
+      syncRecord("order", pid);
+    },
+    setPOStatus: (pid, status, user, text, kind = "status") => {
+      set((s) => ({ orders: s.orders.map((o) => (o.id === pid ? { ...o, status, activities: [act(`a${Date.now()}`, stamp(), user, kind, text), ...o.activities] } : o)) }));
+      syncRecord("order", pid);
+    },
+    logPO: (pid, user, text) => {
+      set((s) => ({ orders: s.orders.map((o) => (o.id === pid ? { ...o, activities: [act(`a${Date.now()}`, stamp(), user, "note", text), ...o.activities] } : o)) }));
+      syncRecord("order", pid);
+    },
+
+    convertPRs: (ids, user) => {
+      const prs = get().requisitions.filter((r) => ids.includes(r.id) && r.status === "open");
+      const byVendor = new Map<string, Requisition[]>();
+      prs.forEach((r) => byVendor.set(r.vendorId, [...(byVendor.get(r.vendorId) ?? []), r]));
+      const created: string[] = [];
+      byVendor.forEach((rs, vendorId) => {
+        const po = get().addPO(
+          {
+            vendorId,
+            date: TODAY,
+            expectedDate: rs.map((r) => r.requiredBy).sort()[0],
+            status: "draft",
+            paymentTermsDays: partyById(vendorId).paymentTermsDays,
+            notes: "",
+            prNumbers: rs.map((r) => r.number),
+            lines: rs.map((r, i) => ({ id: `l${i + 1}`, itemId: r.itemId, qty: r.qty, rate: itemById(r.itemId).standardCost, received: 0 })),
+          },
+          user,
+        );
+        created.push(po.number);
+        set((s) => ({ requisitions: s.requisitions.map((r) => (rs.includes(r) ? { ...r, status: "converted", poNumber: po.number } : r)) }));
+        rs.forEach((r) => syncRecord("requisition", r.id));
+      });
+      return created;
+    },
+    cancelPR: (rid) => {
+      set((s) => ({ requisitions: s.requisitions.map((r) => (r.id === rid ? { ...r, status: "cancelled" } : r)) }));
+      syncRecord("requisition", rid);
+    },
+
+    createGRN: (poId, user) => {
+      const po = get().orders.find((o) => o.id === poId)!;
+      const g: GRN = {
+        id: id("grn", "g"),
+        number: nextNumber(numbers("receipts"), `GRN-${TODAY.slice(0, 4)}-`),
+        poId,
+        vendorId: po.vendorId,
+        date: TODAY,
+        status: "draft",
+        warehouseId: "w1",
+        vendorChallan: "",
+        vehicle: "",
+        lines: po.lines
+          .filter((l) => l.qty > l.received)
+          .map((l, i) => {
+            const pending = l.qty - l.received;
+            return { id: `gl${i + 1}`, poLineId: l.id, itemId: l.itemId, ordered: l.qty, pending, received: pending, accepted: pending, rejected: 0, batch: itemById(l.itemId).batchTracked ? `B-2610-${pad(10 + i, 3)}` : "—", reason: "" };
+          }),
+        activities: [act(`a${Date.now()}`, stamp(), user, "created", `Draft GRN created against ${po.number}`)],
+      };
+      set((s) => ({ receipts: [g, ...s.receipts] }));
+      syncRecord("receipt", g.id);
+      return g;
+    },
+    updateGRN: (gid, patch) => {
+      set((s) => ({ receipts: s.receipts.map((g) => (g.id === gid ? { ...g, ...patch } : g)) }));
+      syncRecord("receipt", gid);
+    },
+    postGRN: (gid, user) => {
+      const g = get().receipts.find((x) => x.id === gid)!;
+      const po = get().orders.find((o) => o.id === g.poId)!;
+      const lines = po.lines.map((l) => {
+        const gl = g.lines.find((x) => x.poLineId === l.id);
+        return gl ? { ...l, received: l.received + gl.received } : l;
+      });
+      const full = lines.every((l) => l.received >= l.qty);
+      const acc = g.lines.reduce((a, l) => a + l.accepted, 0);
+      const rej = g.lines.reduce((a, l) => a + l.rejected, 0);
+      set((s) => ({
+        receipts: s.receipts.map((x) =>
+          x.id === gid
+            ? { ...x, status: "posted", postedAt: stamp(), activities: [act(`a${Date.now()}`, stamp(), user, "posted", `Posted · ${acc} accepted${rej ? `, ${rej} rejected` : ""} · stock ledger and GRNI journal written`), ...x.activities] }
+            : x,
+        ),
+        orders: s.orders.map((o) =>
+          o.id === po.id
+            ? {
+                ...o,
+                lines,
+                status: full ? "received" : "partially_received",
+                grns: [...o.grns, g.number],
+                activities: [act(`a${Date.now()}`, stamp(), user, "status", `${g.number} posted`), ...o.activities],
+              }
+            : o,
+        ),
+      }));
+      syncRecord("receipt", gid);
+      syncRecord("order", po.id);
+    },
+
+    updateBill: (bid, patch) => {
+      set((s) => ({ bills: s.bills.map((b) => (b.id === bid ? { ...b, ...patch } : b)) }));
+      syncRecord("bill", bid);
+    },
+    billAction: (bid, status, user, text, kind = "status") => {
+      set((s) => ({ bills: s.bills.map((b) => (b.id === bid ? { ...b, status, activities: [act(`a${Date.now()}`, stamp(), user, kind, text), ...b.activities] } : b)) }));
+      syncRecord("bill", bid);
+    },
+    addBill: (b, user) => {
+      const created: PurchaseBill = { ...b, id: id("pb", "b"), number: nextNumber(numbers("bills"), `PB-${b.date.slice(0, 4)}-`), activities: [act(`a${Date.now()}`, stamp(), user, "created", "Bill created")] };
+      set((s) => ({ bills: [created, ...s.bills] }));
+      syncRecord("bill", created.id);
+      return created;
+    },
+    createBillFromGRN: (grnId, user) => {
+      const g = get().receipts.find((x) => x.id === grnId)!;
+      const po = get().orders.find((o) => o.id === g.poId)!;
+      const bill = get().addBill(
         {
-          vendorId,
+          vendorBillNo: "",
+          vendorId: g.vendorId,
+          poId: po.id,
+          grnNumbers: [g.number],
           date: TODAY,
-          expectedDate: rs.map((r) => r.requiredBy).sort()[0],
+          dueDate: new Date(Date.parse(TODAY) + po.paymentTermsDays * 864e5).toISOString().slice(0, 10),
           status: "draft",
-          paymentTermsDays: partyById(vendorId).paymentTermsDays,
-          notes: "",
-          prNumbers: rs.map((r) => r.number),
-          lines: rs.map((r, i) => ({ id: `l${i + 1}`, itemId: r.itemId, qty: r.qty, rate: itemById(r.itemId).standardCost, received: 0 })),
+          lines: g.lines.map((l, i) => {
+            const pl = po.lines.find((x) => x.id === l.poLineId);
+            return { id: `bl${i + 1}`, itemId: l.itemId, poQty: l.ordered, poRate: pl?.rate ?? 0, grnQty: l.accepted, billQty: l.accepted, billRate: pl?.rate ?? 0 };
+          }),
         },
         user,
       );
-      created.push(po.number);
-      set((s) => ({ requisitions: s.requisitions.map((r) => (rs.includes(r) ? { ...r, status: "converted", poNumber: po.number } : r)) }));
-    });
-    return created;
-  },
-  cancelPR: (id) => set((s) => ({ requisitions: s.requisitions.map((r) => (r.id === id ? { ...r, status: "cancelled" } : r)) })),
+      set((s) => ({ orders: s.orders.map((o) => (o.id === po.id ? { ...o, bills: [...o.bills, bill.number] } : o)) }));
+      syncRecord("order", po.id);
+      return bill;
+    },
+  };
+});
 
-  createGRN: (poId, user) => {
-    const po = get().orders.find((o) => o.id === poId)!;
-    const n = Math.max(...get().receipts.map((g) => Number(g.number.slice(-5)))) + 1;
-    const g: GRN = {
-      id: `g${Date.now()}`,
-      number: `GRN-2026-${pad(n)}`,
-      poId,
-      vendorId: po.vendorId,
-      date: TODAY,
-      status: "draft",
-      warehouseId: "w1",
-      vendorChallan: "",
-      vehicle: "",
-      lines: po.lines
-        .filter((l) => l.qty > l.received)
-        .map((l, i) => {
-          const pending = l.qty - l.received;
-          return { id: `gl${i + 1}`, poLineId: l.id, itemId: l.itemId, ordered: l.qty, pending, received: pending, accepted: pending, rejected: 0, batch: itemById(l.itemId).batchTracked ? `B-2610-${pad(10 + i, 3)}` : "—", reason: "" };
-        }),
-      activities: [act(`a${Date.now()}`, stamp(), user, "created", `Draft GRN created against ${po.number}`)],
-    };
-    set((s) => ({ receipts: [g, ...s.receipts] }));
-    return g;
-  },
-  updateGRN: (id, patch) => set((s) => ({ receipts: s.receipts.map((g) => (g.id === id ? { ...g, ...patch } : g)) })),
-  postGRN: (id, user) => {
-    const g = get().receipts.find((x) => x.id === id)!;
-    const po = get().orders.find((o) => o.id === g.poId)!;
-    const lines = po.lines.map((l) => {
-      const gl = g.lines.find((x) => x.poLineId === l.id);
-      return gl ? { ...l, received: l.received + gl.received } : l;
-    });
-    const full = lines.every((l) => l.received >= l.qty);
-    const acc = g.lines.reduce((a, l) => a + l.accepted, 0);
-    const rej = g.lines.reduce((a, l) => a + l.rejected, 0);
-    set((s) => ({
-      receipts: s.receipts.map((x) =>
-        x.id === id
-          ? { ...x, status: "posted", postedAt: stamp(), activities: [act(`a${Date.now()}`, stamp(), user, "posted", `Posted · ${acc} accepted${rej ? `, ${rej} rejected` : ""} · stock ledger and GRNI journal written`), ...x.activities] }
-          : x,
-      ),
-      orders: s.orders.map((o) =>
-        o.id === po.id
-          ? {
-              ...o,
-              lines,
-              status: full ? "received" : "partially_received",
-              grns: [...o.grns, g.number],
-              activities: [act(`a${Date.now()}`, stamp(), user, "status", `${g.number} posted`), ...o.activities],
-            }
-          : o,
-      ),
-    }));
-  },
+/** True while a signed-in tenant's purchase data is still loading (pages show "Loading…" instead of "not found"). */
+export function usePurchaseLoading() {
+  const hasSession = useApp((s) => !!s.session);
+  const mode = usePurchase((s) => s.mode);
+  return hasSession && mode !== "api";
+}
 
-  updateBill: (id, patch) => set((s) => ({ bills: s.bills.map((b) => (b.id === id ? { ...b, ...patch } : b)) })),
-  billAction: (id, status, user, text, kind = "status") =>
-    set((s) => ({ bills: s.bills.map((b) => (b.id === id ? { ...b, status, activities: [act(`a${Date.now()}`, stamp(), user, kind, text), ...b.activities] } : b)) })),
-  addBill: (b, user) => {
-    const n = Math.max(...get().bills.map((x) => Number(x.number.slice(-5)))) + 1;
-    const created: PurchaseBill = { ...b, id: `b${Date.now()}`, number: `PB-2026-${pad(n)}`, activities: [act(`a${Date.now()}`, stamp(), user, "created", "Bill created")] };
-    set((s) => ({ bills: [created, ...s.bills] }));
-    return created;
-  },
-}));
+/** Vendors and job-workers for pick-lists and the Vendors page (the tenant's own, or the sample ones). */
+export const useVendors = () => usePurchase((s) => s.vendors);

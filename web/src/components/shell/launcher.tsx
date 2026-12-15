@@ -4,15 +4,16 @@ import { useRouter } from "next/navigation";
 import { Dialog as D } from "radix-ui";
 import { Command } from "cmdk";
 import { CornerDownLeft, FileText, Search, X } from "lucide-react";
-import { NAV } from "@/lib/nav";
-import { useRole } from "@/lib/store/app";
+import { visibleNav } from "@/lib/entitlements";
+import { useFeatures, useRole } from "@/lib/store/app";
 import { useSearchDocs } from "@/lib/search";
 
 /** Odoo-style app launcher: a grid of module tiles. */
 export function AppLauncher({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const router = useRouter();
   const role = useRole();
-  const modules = NAV.filter((m) => role.modules.includes(m.key));
+  const features = useFeatures();
+  const modules = visibleNav(role.modules, features);
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
@@ -58,12 +59,13 @@ export function AppLauncher({ open, onOpenChange }: { open: boolean; onOpenChang
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const router = useRouter();
   const role = useRole();
+  const features = useFeatures();
   const docs = useSearchDocs();
   const go = (href: string) => {
     onOpenChange(false);
     router.push(href);
   };
-  const pages = NAV.filter((m) => role.modules.includes(m.key)).flatMap((m) =>
+  const pages = visibleNav(role.modules, features).flatMap((m) =>
     m.children ? m.children.map((c) => ({ label: c.label, module: m.label, href: c.href, icon: m.icon })) : [{ label: m.label, module: "", href: m.href, icon: m.icon }],
   );
   const groups = [...new Set(docs.map((d) => d.group))];
