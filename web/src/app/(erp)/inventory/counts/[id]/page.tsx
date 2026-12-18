@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/form";
 import { SignedQty, WarehouseChip, useItemName } from "@/components/inventory/shared";
 import { whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { COUNT_VARIANCE_LIMIT, useInventory } from "@/lib/store/inventory";
+import { COUNT_VARIANCE_LIMIT, useInventory, useInventoryLoading } from "@/lib/store/inventory";
 import { cn, formatDate, formatINR, formatLakh, formatNum } from "@/lib/utils";
 
 const STEPS = [
@@ -27,10 +27,13 @@ export default function CountPage() {
   const role = useRole();
   const name = useItemName();
   const c = useInventory((s) => s.counts.find((x) => x.id === id));
+  const loading = useInventoryLoading();
   const items = useInventory((s) => s.items);
   const { setCountLine, setCountBlind, addCountLine, setCountStatus, postCount } = useInventory.getState();
   const [scan, setScan] = React.useState("");
   const refs = React.useRef<Record<string, HTMLInputElement | null>>({});
+
+  if (!c && loading) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
 
   if (!c) return <div className="p-10 text-center text-sm text-ink-3">Count not found. <Link href="/inventory/counts" className="text-primary-700 underline">Back</Link></div>;
 

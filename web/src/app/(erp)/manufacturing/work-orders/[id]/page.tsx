@@ -25,7 +25,8 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Sheet as SidePanel } from "@/components/ui/overlay";
 import { Availability, fmtMin, Mono, Progress, Variance } from "@/components/manufacturing/common";
-import { itemById, reasonCodes, whById, warehouses } from "@/lib/data/masters";
+import { defaultWarehouse, itemById, reasonCodes, whById, warehouses } from "@/lib/data/masters";
+import { freeQty, useInventory } from "@/lib/store/inventory";
 import { useApp, useRole } from "@/lib/store/app";
 import { itemName, operatorName, useMfg, wcName, woCosting, woRequired, type WorkOrder } from "@/lib/store/manufacturing";
 import { cn, daysBetween, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
@@ -451,15 +452,18 @@ function IssueDialog({ open, onClose, wo }: { open: boolean; onClose: () => void
   const [qty, setQty] = React.useState<Record<string, number>>(() =>
     Object.fromEntries(req.filter((r) => r.line.issueMethod === "manual").map((r) => [r.line.itemId, Math.max(0, +(r.required - (wo.issued[r.line.itemId] ?? 0)).toFixed(2))])),
   );
-  const [from, setFrom] = React.useState("w1");
+  const [from, setFrom] = React.useState(() => defaultWarehouse("receipts"));
+  const liveWarehouses = useInventory((s) => s.warehouses);
   const [err, setErr] = React.useState("");
 
   const submit = () => {
-    const over = Object.entries(qty).find(([i, q]) => q > itemById(i).onHand);
-    if (over) return setErr(`${itemById(over[0]).code}: only ${formatNum(itemById(over[0]).onHand)} ${itemById(over[0]).uom} in stock. Negative stock is blocked for office documents.`);
+    const lotsNow = useInventory.getState().lots;
+    const over = Object.entries(qty).find(([i, q]) => q > freeQty(lotsNow, i, from));
+    if (over) return setErr(`${itemById(over[0]).code}: only ${formatNum(freeQty(lotsNow, over[0], from))} ${itemById(over[0]).uom} in ${whById(from).name}. Negative stock is blocked for office documents.`);
     if (Object.values(qty).some((q) => q < 0)) return setErr("Quantities cannot be negative");
     if (!Object.values(qty).some((q) => q > 0)) return setErr("Enter a quantity on at least one line");
     useMfg.getState().issueMaterials(wo.id, qty, role.user);
+    Object.entries(qty).forEach(([i, q]) => useInventory.getState().dispatch(i, q, wo.number, role.user, from, "issue"));
     toast.success("Materials issued", { description: `Stock moved from ${whById(from).name} to WIP` });
     onClose();
   };
@@ -481,7 +485,7 @@ function IssueDialog({ open, onClose, wo }: { open: boolean; onClose: () => void
       <div className="mb-3 max-w-xs">
         <Field label="From warehouse" layout="vertical" htmlFor="from">
           <Select id="from" value={from} onChange={(e) => setFrom(e.target.value)}>
-            {warehouses.filter((w) => ["stores", "wip"].includes(w.type)).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            {liveWarehouses.filter((w) => w.active !== false && ["stores", "wip"].includes(w.type)).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </Select>
         </Field>
       </div>

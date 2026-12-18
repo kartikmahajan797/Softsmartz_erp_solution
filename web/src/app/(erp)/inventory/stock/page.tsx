@@ -139,9 +139,9 @@ export default function StockOverviewPage() {
           extraActions={extra}
           filters={[
             { key: "own", label: "Own stores", group: "w", test: (l) => ["stores", "wip"].includes(whById(l.warehouseId).type) },
-            { key: "hold", label: "QC hold", group: "w", test: (l) => l.warehouseId === "w4" },
+            { key: "hold", label: "QC hold", group: "w", test: (l) => whById(l.warehouseId).type === "hold" },
             { key: "jw", label: "At job-workers", group: "w", test: (l) => whById(l.warehouseId).type === "jobwork" },
-            { key: "scrap", label: "Scrap yard", group: "w", test: (l) => l.warehouseId === "w5" },
+            { key: "scrap", label: "Scrap yard", group: "w", test: (l) => whById(l.warehouseId).type === "scrap" },
           ]}
           groups={[
             { key: "wh", label: "Warehouse", by: (l) => whById(l.warehouseId).name },

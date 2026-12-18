@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import type { Database } from "./database";
 import type { TenantUserIdentity } from "./tenant-guard";
@@ -8,7 +8,7 @@ import type { TenantUserIdentity } from "./tenant-guard";
  * scoped to the tenant, with a number series per kind that the server issues.
  */
 
-export const TABLES = { sales: "tenant_sales_records", purchase: "tenant_purchase_records" } as const;
+export const TABLES = { sales: "tenant_sales_records", purchase: "tenant_purchase_records", inventory: "tenant_inventory_records" } as const;
 export type Table = (typeof TABLES)[keyof typeof TABLES];
 
 export interface KindSpec {
@@ -22,6 +22,10 @@ export interface KindSpec {
   refs?: (r: Record<string, unknown>) => [string, unknown][];
   /** Fields the server sets regardless of what the client sent. */
   fixed?: (r: Record<string, unknown>) => Record<string, unknown>;
+  /** The number is chosen by the user (e.g. an item code) rather than issued from a series. */
+  numberFrom?: (r: Record<string, unknown>, id: string) => string;
+  /** Once saved, the record can never be replaced (ledger entries). */
+  appendOnly?: boolean;
 }
 
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -82,18 +86,24 @@ export async function saveRecord(database: Database, table: Table, user: TenantU
       const found = await client.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, refKind, refId]);
       if (!found.rowCount) throw new BadRequestException(`${refKind[0].toUpperCase()}${refKind.slice(1)} not found`);
     }
-    const number = await issueNumber(client, table, user.tenantId, kind, id, spec.series(date));
+    if (spec.appendOnly) {
+      const exists = await client.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, id]);
+      if (exists.rowCount) throw new ConflictException("This entry is already posted and cannot be changed");
+    }
+    const number = spec.numberFrom ? spec.numberFrom(r, id) : await issueNumber(client, table, user.tenantId, kind, id, spec.series(date));
     const payload = { ...r, ...(spec.fixed?.(r) ?? {}), id, [spec.numberField]: number };
     await client.query(
       `INSERT INTO ${table} (tenant_id, kind, id, number, payload, created_by)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-       ON CONFLICT (tenant_id, kind, id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
+       ON CONFLICT (tenant_id, kind, id) DO UPDATE SET number = EXCLUDED.number, payload = EXCLUDED.payload, updated_at = now()`,
       [user.tenantId, kind, id, number, JSON.stringify(payload), user.userId],
     );
     await client.query("COMMIT");
     return payload;
   } catch (error) {
     await client.query("ROLLBACK");
+    // A user-chosen number (item code) that another record already uses.
+    if ((error as { code?: string }).code === "23505" && spec.numberFrom) throw new ConflictException(`${String(spec.numberField === "code" ? "Code" : "Number")} already exists`);
     throw error;
   } finally {
     client.release();

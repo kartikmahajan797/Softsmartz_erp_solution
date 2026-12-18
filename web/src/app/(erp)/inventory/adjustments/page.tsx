@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Sheet } from "@/components/ui/overlay";
 import { ItemCell, SignedQty, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { warehouses, whById } from "@/lib/data/masters";
+import { defaultWarehouse, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { ADJ_REASONS, type Adjustment, freeQty, useInventory } from "@/lib/store/inventory";
 import { cn, formatDate, formatINR, formatNum } from "@/lib/utils";
@@ -27,7 +27,7 @@ export default function AdjustmentsPage() {
   const [dialog, setDialog] = React.useState<"adjustment" | "transfer" | null>(null);
   const [open, setOpen] = React.useState<Adjustment | null>(null);
 
-  const cost = (a: Adjustment) => lots.find((l) => l.itemId === a.itemId && l.batch === a.batch)?.unitCost ?? items.find((i) => i.id === a.itemId)!.avgCost;
+  const cost = (a: Adjustment) => a.rate ?? lots.find((l) => l.itemId === a.itemId && l.batch === a.batch)?.unitCost ?? items.find((i) => i.id === a.itemId)?.avgCost ?? 0;
   const uom = (id: string) => items.find((i) => i.id === id)?.uom ?? "";
 
   const doDecide = (a: Adjustment, approve: boolean) => {
@@ -169,13 +169,14 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
   const role = useRole();
   const items = useInventory((s) => s.items);
   const lots = useInventory((s) => s.lots);
+  const liveWarehouses = useInventory((s) => s.warehouses).filter((w) => w.active !== false && w.type !== "jobwork");
   const { requestAdjustment, postTransfer } = useInventory.getState();
-  const [f, setF] = React.useState({ itemId: "", fromWh: "w1", toWh: "", batch: "", qty: 0, dir: "-" as "+" | "-", reason: "", note: "" });
+  const [f, setF] = React.useState({ itemId: "", fromWh: defaultWarehouse("receipts"), toWh: "", batch: "", qty: 0, dir: "-" as "+" | "-", reason: "", note: "", rate: 0 });
   const [errors, setErrors] = React.useState<Record<string, string>>({});
 
   React.useEffect(() => {
     if (kind) {
-      setF({ itemId: "", fromWh: "w1", toWh: "", batch: "", qty: 0, dir: "-", reason: kind === "transfer" ? "Stores consolidation" : "", note: "" });
+      setF({ itemId: "", fromWh: defaultWarehouse("receipts"), toWh: "", batch: "", qty: 0, dir: "-", reason: kind === "transfer" ? "Stores consolidation" : "", note: "", rate: 0 });
       setErrors({});
     }
   }, [kind]);
@@ -184,6 +185,8 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
   const avail = f.batch ? freeQty(lots, f.itemId, f.fromWh, f.batch) : 0;
   const it = items.find((i) => i.id === f.itemId);
   const outgoing = kind === "transfer" || f.dir === "-";
+  /** An increase may bring stock in on a batch this warehouse doesn't hold yet (e.g. opening stock); it then needs a rate. */
+  const newBatch = !outgoing && !!f.batch && !batches.some((b) => b.batch === f.batch);
 
   const submit = () => {
     const e: Record<string, string> = {};
@@ -194,6 +197,7 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
     if (kind === "adjustment" && !f.reason) e.reason = "Select a reason code";
     if (kind === "transfer" && !f.toWh) e.toWh = "Select the destination";
     if (kind === "transfer" && f.toWh === f.fromWh) e.toWh = "Must differ from source";
+    if (newBatch && !(f.rate > 0)) e.rate = "Enter the unit cost of this stock";
     setErrors(e);
     if (Object.keys(e).length) return;
     const base = { itemId: f.itemId, batch: f.batch, fromWh: f.fromWh, reason: f.reason, note: f.note, by: role.user };
@@ -201,7 +205,7 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
       const t = postTransfer({ ...base, toWh: f.toWh, qty: f.qty });
       toast.success(`${t.number} posted`, { description: `${formatNum(f.qty)} ${it?.uom} moved ${whById(f.fromWh).code} → ${whById(f.toWh).code}` });
     } else {
-      const a = requestAdjustment({ ...base, qty: f.dir === "-" ? -f.qty : f.qty });
+      const a = requestAdjustment({ ...base, qty: f.dir === "-" ? -f.qty : f.qty, ...(newBatch ? { rate: f.rate } : {}) });
       toast.success(`${a.number} sent for approval`, { description: "Stock adjustments post after approval (FR-PL-04)" });
     }
     onClose();
@@ -224,7 +228,7 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
     >
       <div className="space-y-3">
         <Field label="Item" required error={errors.item} htmlFor="adj-item">
-          <Select id="adj-item" aria-invalid={!!errors.item} value={f.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value, batch: "" })}>
+          <Select id="adj-item" aria-invalid={!!errors.item} value={f.itemId} onChange={(e) => { const ni = items.find((i) => i.id === e.target.value); setF({ ...f, itemId: e.target.value, batch: "", rate: ni?.avgCost || ni?.standardCost || 0 }); }}>
             <option value="">Select item…</option>
             {items.map((i) => (
               <option key={i.id} value={i.id}>{i.code} — {i.name}</option>
@@ -233,7 +237,7 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
         </Field>
         <Field label={kind === "transfer" ? "From" : "Warehouse"} required htmlFor="adj-wh">
           <Select id="adj-wh" value={f.fromWh} onChange={(e) => setF({ ...f, fromWh: e.target.value, batch: "" })}>
-            {warehouses.filter((w) => w.type !== "jobwork").map((w) => (
+            {liveWarehouses.map((w) => (
               <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
             ))}
           </Select>
@@ -242,20 +246,35 @@ function MoveDialog({ kind, onClose }: { kind: "adjustment" | "transfer" | null;
           <Field label="To" required error={errors.toWh} htmlFor="adj-to">
             <Select id="adj-to" aria-invalid={!!errors.toWh} value={f.toWh} onChange={(e) => setF({ ...f, toWh: e.target.value })}>
               <option value="">Select destination…</option>
-              {warehouses.filter((w) => w.type !== "jobwork").map((w) => (
+              {liveWarehouses.map((w) => (
                 <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
               ))}
             </Select>
           </Field>
         )}
-        <Field label="Batch" required error={errors.batch} htmlFor="adj-batch" hint={f.itemId && !batches.length ? "No stock of this item in the selected warehouse" : undefined}>
-          <Select id="adj-batch" aria-invalid={!!errors.batch} value={f.batch} onChange={(e) => setF({ ...f, batch: e.target.value })} disabled={!batches.length}>
-            <option value="">Select…</option>
-            {batches.map((b) => (
-              <option key={b.id} value={b.batch}>{b.batch} · {formatNum(b.qty)} {it?.uom}</option>
-            ))}
-          </Select>
-        </Field>
+        {outgoing ? (
+          <Field label="Batch" required error={errors.batch} htmlFor="adj-batch" hint={f.itemId && !batches.length ? "No stock of this item in the selected warehouse" : undefined}>
+            <Select id="adj-batch" aria-invalid={!!errors.batch} value={f.batch} onChange={(e) => setF({ ...f, batch: e.target.value })} disabled={!batches.length}>
+              <option value="">Select…</option>
+              {batches.map((b) => (
+                <option key={b.id} value={b.batch}>{b.batch} · {formatNum(b.qty)} {it?.uom}</option>
+              ))}
+            </Select>
+          </Field>
+        ) : (
+          <Field label="Batch" required error={errors.batch} htmlFor="adj-batch" hint={it && !it.batchTracked ? "Not batch-tracked: use “—”" : "Pick a batch held here, or type a new one"}>
+            <Input id="adj-batch" list="adj-batches" aria-invalid={!!errors.batch} className="font-mono" value={f.batch} onChange={(e) => setF({ ...f, batch: e.target.value.toUpperCase() })} placeholder={it && !it.batchTracked ? "—" : "B-2610-001"} disabled={!f.itemId} />
+            <datalist id="adj-batches">
+              {batches.map((b) => <option key={b.id} value={b.batch}>{formatNum(b.qty)} {it?.uom}</option>)}
+              {it && !it.batchTracked && !batches.some((b) => b.batch === "—") && <option value="—" />}
+            </datalist>
+          </Field>
+        )}
+        {newBatch && (
+          <Field label={`Unit cost (₹ per ${it?.uom ?? "unit"})`} required error={errors.rate} htmlFor="adj-rate" hint="Values the stock coming in on this new batch">
+            <Input id="adj-rate" type="number" min={0} step="0.01" aria-invalid={!!errors.rate} className="text-right" value={f.rate || ""} onChange={(e) => setF({ ...f, rate: Number(e.target.value) })} />
+          </Field>
+        )}
         <Field label="Quantity" required error={errors.qty} htmlFor="adj-qty" hint={f.batch ? `Available ${formatNum(avail)} ${it?.uom}` : undefined}>
           <div className="flex gap-2">
             {kind === "adjustment" && (

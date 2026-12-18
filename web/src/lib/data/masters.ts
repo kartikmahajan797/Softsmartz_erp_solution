@@ -94,14 +94,29 @@ export const items: Item[] = [
   { id: "i13", code: "RM-CST-PUL", name: "Pulley Casting CI (raw)", nameHi: "पुली कास्टिंग (कच्चा)", type: "raw", category: "Castings", uom: "nos", hsn: "732510", gstRate: 18, valuation: "FIFO", batchTracked: true, reorderLevel: 200, reorderQty: 500, standardCost: 145, onHand: 88, reserved: 120, avgCost: 147.2 },
 ];
 
-export const warehouses = [
-  { id: "w1", code: "RMS", name: "Raw Material Stores", type: "stores" },
-  { id: "w2", code: "WIP", name: "Shop Floor WIP", type: "wip" },
-  { id: "w3", code: "FGS", name: "Finished Goods Stores", type: "stores" },
+export type WarehouseType = "stores" | "wip" | "hold" | "scrap" | "jobwork";
+/** What a warehouse is the default location for: GRNs land in "receipts", production in "production", deliveries leave from "dispatch". */
+export type WarehouseUse = "receipts" | "production" | "dispatch";
+
+export interface Warehouse {
+  id: string;
+  code: string;
+  name: string;
+  type: WarehouseType;
+  defaultFor?: WarehouseUse;
+  /** For job-worker (virtual) warehouses: the job-worker whose premises hold the stock. */
+  partyId?: string;
+  active?: boolean;
+}
+
+export const warehouses: Warehouse[] = [
+  { id: "w1", code: "RMS", name: "Raw Material Stores", type: "stores", defaultFor: "receipts" },
+  { id: "w2", code: "WIP", name: "Shop Floor WIP", type: "wip", defaultFor: "production" },
+  { id: "w3", code: "FGS", name: "Finished Goods Stores", type: "stores", defaultFor: "dispatch" },
   { id: "w4", code: "QCH", name: "QC Hold", type: "hold" },
   { id: "w5", code: "SCR", name: "Scrap Yard", type: "scrap" },
-  { id: "w6", code: "JW-SGP", name: "JW: Shree Ganesh Plating", type: "jobwork" },
-  { id: "w7", code: "JW-AHT", name: "JW: Annapurna Heat Treatment", type: "jobwork" },
+  { id: "w6", code: "JW-SGP", name: "JW: Shree Ganesh Plating", type: "jobwork", partyId: "p9" },
+  { id: "w7", code: "JW-AHT", name: "JW: Annapurna Heat Treatment", type: "jobwork", partyId: "p10" },
 ];
 
 export type WcStatus = "running" | "idle" | "down";
@@ -168,7 +183,21 @@ export const shifts = [
   { code: "B", name: "Shift B", start: "15:30", end: "00:00" },
 ];
 
-export const itemById = (id: string) => items.find((i) => i.id === id)!;
+const DEMO_ITEMS: Item[] = [...items];
+const UNKNOWN_ITEM: Item = {
+  id: "", code: "—", name: "Unknown item", nameHi: "", type: "raw", category: "", uom: "nos", hsn: "", gstRate: 0, valuation: "FIFO",
+  batchTracked: false, reorderLevel: 0, reorderQty: 0, standardCost: 0, onHand: 0, reserved: 0, avgCost: 0,
+};
+/**
+ * The live item master, kept in step by the inventory store: the signed-in tenant's own items, or the
+ * sample items, with on-hand / reserved / average cost derived from the stock ledger. `items` is
+ * replaced in place so every module that imported it sees the current list.
+ */
+export function setRuntimeItems(list: Item[] | null) {
+  items.splice(0, items.length, ...(list ?? DEMO_ITEMS));
+}
+/** Falls back to the sample items (older documents) and then to a placeholder, so a lookup never crashes. */
+export const itemById = (id: string): Item => items.find((i) => i.id === id) ?? DEMO_ITEMS.find((i) => i.id === id) ?? { ...UNKNOWN_ITEM, id };
 /* ---------- Runtime masters (signed-in tenant) ---------- */
 
 /** GST state codes (first two digits of a GSTIN). */
@@ -207,4 +236,19 @@ const UNKNOWN_PARTY: Party = { id: "", code: "—", name: "Unknown party", type:
 export const partyById = (id: string): Party =>
   runtimeParties.find((p) => p.id === id) ?? parties.find((p) => p.id === id) ?? { ...UNKNOWN_PARTY, id };
 export const wcById = (id: string) => workCentres.find((w) => w.id === id)!;
-export const whById = (id: string) => warehouses.find((w) => w.id === id)!;
+const DEMO_WAREHOUSES: Warehouse[] = [...warehouses];
+/** The live warehouse list (the tenant's own, or the sample ones); replaced in place like `items`. */
+export function setRuntimeWarehouses(list: Warehouse[] | null) {
+  warehouses.splice(0, warehouses.length, ...(list ?? DEMO_WAREHOUSES));
+}
+export const whById = (id: string): Warehouse =>
+  warehouses.find((w) => w.id === id) ?? { id, code: id ? "?" : "—", name: id ? "Unknown warehouse" : "No warehouse", type: "stores" };
+/** Stock here is free to use: own stores and shop-floor WIP (not QC hold, scrap, or goods at a job-worker). */
+export const isFreeStock = (whId: string) => ["stores", "wip"].includes(whById(whId).type);
+/** The default warehouse for a use, falling back to the first own store. */
+export function defaultWarehouse(use: WarehouseUse) {
+  const live = warehouses.filter((w) => w.active !== false);
+  return (live.find((w) => w.defaultFor === use) ?? live.find((w) => w.type === (use === "production" ? "wip" : "stores")) ?? live.find((w) => w.type === "stores"))?.id ?? "";
+}
+/** The virtual warehouse that holds stock lying with a job-worker, if it exists yet. */
+export const jobWorkerWarehouse = (partyId: string) => warehouses.find((w) => w.type === "jobwork" && w.partyId === partyId)?.id;

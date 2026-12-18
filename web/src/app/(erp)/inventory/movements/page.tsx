@@ -101,8 +101,8 @@ export default function StockLedgerPage() {
         { key: "in", label: "Inward (+)", group: "dir", test: (m) => m.qty > 0 },
         { key: "out", label: "Outward (−)", group: "dir", test: (m) => m.qty < 0 },
         ...typeFilters,
-        { key: "w-rms", label: "Raw Material Stores", group: "wh", test: (m) => m.warehouseId === "w1" },
-        { key: "w-fgs", label: "Finished Goods Stores", group: "wh", test: (m) => m.warehouseId === "w3" },
+        { key: "w-own", label: "Own stores", group: "wh", test: (m) => ["stores", "wip"].includes(whById(m.warehouseId).type) },
+        { key: "w-fgs", label: "Dispatch store", group: "wh", test: (m) => whById(m.warehouseId).defaultFor === "dispatch" },
         { key: "w-jw", label: "Job-work warehouses", group: "wh", test: (m) => whById(m.warehouseId).type === "jobwork" },
       ]}
       groups={[

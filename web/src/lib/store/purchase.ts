@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
-import { company, itemById, type Party, parties, partyById, setRuntimeParties } from "@/lib/data/masters";
+import { company, itemById, type Party, parties, partyById, setRuntimeParties, defaultWarehouse } from "@/lib/data/masters";
 import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
 import { useApp } from "@/lib/store/app";
 import { TODAY } from "@/lib/utils";
@@ -451,7 +451,7 @@ export const usePurchase = create<PurchaseState>()((set, get) => {
         vendorId: po.vendorId,
         date: TODAY,
         status: "draft",
-        warehouseId: "w1",
+        warehouseId: defaultWarehouse("receipts"),
         vendorChallan: "",
         vehicle: "",
         lines: po.lines

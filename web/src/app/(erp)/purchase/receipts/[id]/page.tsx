@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { partyById, warehouses, whById } from "@/lib/data/masters";
+import { partyById, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type GRN, type GRNLine, TOLERANCE, usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
@@ -30,6 +30,7 @@ export default function GRNPage() {
   const items = useInventory((s) => s.items);
   const { updateGRN, postGRN, createBillFromGRN } = usePurchase.getState();
   const postMovement = useInventory((s) => s.postMovement);
+  const liveWarehouses = useInventory((s) => s.warehouses);
   const [d, setD] = React.useState<GRN | undefined>(g);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [confirm, setConfirm] = React.useState(false);
@@ -143,10 +144,10 @@ export default function GRNPage() {
           </div>
           <div className="space-y-3">
             <Field label="Receipt date"><ReadValue>{formatDate(g.date)}</ReadValue></Field>
-            <Field label="Receive into" htmlFor="wh" hint={d.warehouseId === "w4" ? "QC Hold — excluded from free stock until accepted by quality" : undefined}>
+            <Field label="Receive into" htmlFor="wh" hint={whById(d.warehouseId).type === "hold" ? "Quality hold — excluded from free stock until accepted by quality" : undefined}>
               {draft ? (
                 <Select id="wh" value={d.warehouseId} onChange={(e) => setD({ ...d, warehouseId: e.target.value })}>
-                  {warehouses.filter((w) => ["stores", "hold"].includes(w.type)).map((w) => <option key={w.id} value={w.id}>{w.code} — {w.name}</option>)}
+                  {liveWarehouses.filter((w) => w.active !== false && ["stores", "hold"].includes(w.type)).map((w) => <option key={w.id} value={w.id}>{w.code} — {w.name}</option>)}
                 </Select>
               ) : (
                 <ReadValue><span className="flex items-center gap-2"><WarehouseChip id={g.warehouseId} /> {whById(g.warehouseId).name}</span></ReadValue>

@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { WarehouseChip } from "@/components/inventory/shared";
-import { warehouses, whById } from "@/lib/data/masters";
+import { defaultWarehouse, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { type CountSession, useInventory } from "@/lib/store/inventory";
 import { formatDate, formatINR } from "@/lib/utils";
@@ -27,7 +27,8 @@ export default function CountsPage() {
   const items = useInventory((s) => s.items);
   const newCount = useInventory((s) => s.newCount);
   const [open, setOpen] = React.useState(false);
-  const [wh, setWh] = React.useState("w1");
+  const liveWarehouses = useInventory((s) => s.warehouses);
+  const [wh, setWh] = React.useState(() => defaultWarehouse("receipts"));
   const cost = (id: string) => items.find((i) => i.id === id)?.avgCost ?? 0;
 
   const columns: Column<CountSession>[] = [
@@ -109,7 +110,7 @@ export default function CountsPage() {
       >
         <Field label="Warehouse" layout="vertical" htmlFor="cnt-wh">
           <Select id="cnt-wh" value={wh} onChange={(e) => setWh(e.target.value)}>
-            {warehouses.filter((w) => w.type !== "jobwork").map((w) => (
+            {liveWarehouses.filter((w) => w.active !== false && w.type !== "jobwork").map((w) => (
               <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
             ))}
           </Select>

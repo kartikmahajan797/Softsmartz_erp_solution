@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { DueChip, MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { company, parties, partyById } from "@/lib/data/masters";
+import { company, defaultWarehouse, parties, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { freeQty, useInventory } from "@/lib/store/inventory";
 import { ALERT_DAYS, type Challan, type ChallanLine, challanState, dueDate, isInterstate, pendingQty, useJobwork } from "@/lib/store/jobwork";
@@ -25,9 +25,9 @@ const STEPS = [
 ];
 
 /** Virtual warehouse per job-worker (arch §12.2: stock at job-worker stays on our books). */
-const JW_WH: Record<string, string> = { p9: "w6", p10: "w7" };
 /** Where processed goods come back to. */
-const homeWh = (type: string) => (type === "fg" ? "w3" : "w2");
+/** Where goods come from / return to: finished goods to the dispatch store, everything else to shop-floor WIP. */
+const homeWh = (type: string) => defaultWarehouse(type === "fg" ? "dispatch" : "production");
 
 type Draft = Omit<Challan, "id" | "number" | "activities" | "receipts">;
 
@@ -108,12 +108,13 @@ export default function ChallanPage() {
     const saved = save(true);
     if (!saved) return;
     issue(saved.id, role.user);
+    const jwWh = useInventory.getState().jobWorkerWarehouse(saved.jobWorkerId);
     saved.lines.forEach((l) => {
       if (l.description) return;
       const src = homeWh(it(l.itemId).type);
       const batch = lots.find((x) => x.itemId === l.itemId && x.warehouseId === src && x.qty > 0)?.batch ?? "—";
       postMovement({ itemId: l.itemId, warehouseId: src, batch, type: "jw_out", qty: -l.qty, unitCost: l.valuePerUnit, doc: saved.number, by: role.user });
-      postMovement({ itemId: l.itemId, warehouseId: JW_WH[saved.jobWorkerId] ?? "w6", batch, type: "jw_out", qty: l.qty, unitCost: l.valuePerUnit, doc: saved.number, by: role.user });
+      postMovement({ itemId: l.itemId, warehouseId: jwWh, batch, type: "jw_out", qty: l.qty, unitCost: l.valuePerUnit, doc: saved.number, by: role.user });
     });
     toast.success(`${saved.number} issued`, {
       description: inter ? "Stock moved to job-worker · e-way bill generated via GSP (inter-state, any value)" : "Stock moved to job-worker warehouse · challan PDF ready",
@@ -368,7 +369,7 @@ export default function ChallanPage() {
             lines.forEach((rl) => {
               const l = c.lines.find((x) => x.id === rl.lineId)!;
               if (l.description) return;
-              const jwWh = JW_WH[c.jobWorkerId] ?? "w6";
+              const jwWh = useInventory.getState().jobWorkerWarehouse(c.jobWorkerId);
               const batch = lots.find((x) => x.itemId === l.itemId && x.warehouseId === jwWh && x.qty > 0)?.batch ?? "—";
               const out = rl.returned + rl.loss;
               if (out) postMovement({ itemId: l.itemId, warehouseId: jwWh, batch, type: "jw_in", qty: -out, unitCost: l.valuePerUnit, doc: r.number, by: role.user });

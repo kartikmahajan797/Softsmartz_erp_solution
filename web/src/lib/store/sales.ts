@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
 import { company, itemById, type Party, parties, partyById, setRuntimeParties } from "@/lib/data/masters";
+import { useInventory } from "@/lib/store/inventory";
 import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
 
@@ -412,6 +413,8 @@ export const useSales = create<SalesState>()((set, get) => {
       }));
       save("delivery", delivery);
       saveOrder(id);
+      // The challan takes the goods out of Finished Goods Stores, oldest batches first.
+      so.lines.forEach((l) => useInventory.getState().dispatch(l.itemId, qtyByLine[l.id] ?? 0, number, user));
       return number;
     },
 
@@ -465,3 +468,12 @@ export const useSales = create<SalesState>()((set, get) => {
 
 /** Customers for pick-lists and the Customers page (the tenant's own, or the sample ones). */
 export const useCustomers = () => useSales((s) => s.customers);
+
+/** Quantity each item still owes to confirmed sales orders: stock reserved for them. */
+export function openOrderReservations(orders: SalesOrder[]) {
+  const r: Record<string, number> = {};
+  orders
+    .filter((o) => o.status === "confirmed" || o.status === "partially_delivered")
+    .forEach((o) => o.lines.forEach((l) => (r[l.itemId] = (r[l.itemId] ?? 0) + Math.max(0, l.qty - l.delivered))));
+  return r;
+}

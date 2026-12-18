@@ -11,9 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Tip } from "@/components/ui/overlay";
 import { WarehouseChip } from "@/components/inventory/shared";
-import { company, whById } from "@/lib/data/masters";
+import { company, isFreeStock, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { type StockItem, useInventory } from "@/lib/store/inventory";
+import { type StockItem, useInventory, useInventoryLoading } from "@/lib/store/inventory";
 import { usePurchase } from "@/lib/store/purchase";
 import { formatINR, formatNum } from "@/lib/utils";
 
@@ -40,8 +40,9 @@ const blank = (): StockItem => ({
   activities: [],
 });
 
-const CATEGORIES = ["Steel bars", "Steel sheets", "Bought-out", "Fasteners", "Castings", "Packaging", "Consumables", "Semi-finished", "Shafts", "Brackets", "Assemblies", "Couplings"];
-const UOMS = ["nos", "kg", "tonne", "m", "ltr", "box", "set", "pair"];
+/** Starting suggestions; the lists grow with whatever the company's items use. */
+const BASE_CATEGORIES = ["Raw material", "Bought-out", "Fasteners", "Consumables", "Packaging", "Semi-finished", "Finished goods"];
+const BASE_UOMS = ["nos", "kg", "tonne", "m", "ltr", "box", "set", "pair"];
 
 export default function ItemPage() {
   const { id } = useParams<{ id: string }>();
@@ -49,7 +50,11 @@ export default function ItemPage() {
   const router = useRouter();
   const role = useRole();
   const item = useInventory((s) => s.items.find((i) => i.id === id));
+  const loading = useInventoryLoading();
   const lots = useInventory((s) => s.lots);
+  const allItems = useInventory((s) => s.items);
+  const CATEGORIES = React.useMemo(() => [...new Set([...BASE_CATEGORIES, ...allItems.map((i) => i.category).filter(Boolean)])].sort(), [allItems]);
+  const UOMS = React.useMemo(() => [...new Set([...BASE_UOMS, ...allItems.flatMap((i) => i.uoms.map((u) => u.uom)).filter(Boolean)])], [allItems]);
   const movements = useInventory((s) => s.movements);
   const pos = usePurchase((s) => s.orders);
   const { saveItem, logItemNote } = useInventory.getState();
@@ -64,6 +69,8 @@ export default function ItemPage() {
     }
   }, [item]);
 
+  if (!isNew && !item && loading) return <div className="p-10 text-center text-sm text-ink-3">Loading…</div>;
+
   if (!isNew && !item) return <div className="p-10 text-center text-sm text-ink-3">Item not found. <Link href="/inventory/items" className="text-primary-700 underline">Back</Link></div>;
 
   const set = (patch: Partial<StockItem>) => {
@@ -71,7 +78,7 @@ export default function ItemPage() {
     setDirty(true);
   };
   const myLots = lots.filter((l) => l.itemId === d.id && l.qty !== 0);
-  const onHand = myLots.filter((l) => !["w5", "w6", "w7"].includes(l.warehouseId)).reduce((a, l) => a + l.qty, 0);
+  const onHand = myLots.filter((l) => isFreeStock(l.warehouseId)).reduce((a, l) => a + l.qty, 0);
   const moveCount = movements.filter((m) => m.itemId === d.id).length;
   const openPOs = pos.filter((p) => ["approved", "partially_received", "pending_approval"].includes(p.status) && p.lines.some((l) => l.itemId === d.id));
   const locked = d.hasMovements;
@@ -83,10 +90,12 @@ export default function ItemPage() {
     else if (!/^[A-Z0-9-]+$/.test(d.code)) e.code = "Use capitals, digits and hyphens";
     else if (useInventory.getState().items.some((i) => i.code === d.code && i.id !== d.id)) e.code = "Code already exists";
     if (!d.name.trim()) e.name = "Name is required";
-    if (!d.category) e.category = "Select a category";
+    if (!d.category.trim()) e.category = "Enter a category";
     if (!/^\d{4,8}$/.test(d.hsn)) e.hsn = "HSN must be 4-8 digits";
     else if (needs6 && d.hsn.length < 6) e.hsn = "6-digit HSN required — turnover above ₹5 Cr (PRD §12)";
-    if (d.uoms.some((u) => !(u.factor > 0))) e.uoms = "Every conversion factor must be greater than 0";
+    if (!d.uom) e.uoms = "Enter the stock unit";
+    else if (d.uoms.some((u, i) => i > 0 && !u.uom)) e.uoms = "Every conversion needs a unit";
+    else if (d.uoms.some((u) => !(u.factor > 0))) e.uoms = "Every conversion factor must be greater than 0";
     if (d.reorderLevel < 0 || d.reorderQty < 0) e.reorder = "Cannot be negative";
     setErrors(e);
     if (Object.keys(e).length) {
@@ -148,15 +157,12 @@ export default function ItemPage() {
               </Select>
             </Field>
             <Field label="Category" required error={errors.category} htmlFor="cat">
-              <Select id="cat" aria-invalid={!!errors.category} value={d.category} onChange={(e) => set({ category: e.target.value })}>
-                <option value="">Select…</option>
-                {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-              </Select>
+              <Input id="cat" list="cat-list" aria-invalid={!!errors.category} value={d.category} onChange={(e) => set({ category: e.target.value })} placeholder="Pick or type a new category" />
+              <datalist id="cat-list">{CATEGORIES.map((c) => <option key={c} value={c} />)}</datalist>
             </Field>
             <Field label="Stock UoM" required htmlFor="uom" hint={locked ? "Locked — movements exist in this UoM" : undefined}>
-              <Select id="uom" value={d.uom} onChange={(e) => set({ uom: e.target.value })} disabled={locked}>
-                {UOMS.map((u) => <option key={u}>{u}</option>)}
-              </Select>
+              <Input id="uom" list="uom-list" value={d.uom} onChange={(e) => set({ uom: e.target.value.trim().toLowerCase() })} disabled={locked} />
+              <datalist id="uom-list">{UOMS.map((u) => <option key={u} value={u} />)}</datalist>
             </Field>
           </div>
         </FieldGrid>
@@ -187,9 +193,7 @@ export default function ItemPage() {
                               {idx === 0 ? (
                                 <span className="font-medium">{d.uom} <span className="text-xs font-normal text-ink-3">(stock unit)</span></span>
                               ) : (
-                                <Select aria-label="Unit" value={u.uom} onChange={(e) => set({ uoms: d.uoms.map((x, j) => (j === idx ? { ...x, uom: e.target.value } : x)) })}>
-                                  {UOMS.map((x) => <option key={x}>{x}</option>)}
-                                </Select>
+                                <Input aria-label="Unit" list="uom-list" value={u.uom} onChange={(e) => set({ uoms: d.uoms.map((x, j) => (j === idx ? { ...x, uom: e.target.value.trim().toLowerCase() } : x)) })} />
                               )}
                             </td>
                             <td className="w-40 px-3 py-1.5 text-right">

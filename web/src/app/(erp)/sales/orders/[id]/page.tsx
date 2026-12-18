@@ -35,6 +35,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
 import { company, itemById, items, partyById } from "@/lib/data/masters";
+import { fgStore, freeQty, useInventory } from "@/lib/store/inventory";
 import { useApp, useRole } from "@/lib/store/app";
 import { type SOLine, type SalesOrder, lineTaxable, soTotals, useCustomers, useSales } from "@/lib/store/sales";
 import { amountInWords, cn, formatDate, formatINR, formatLakh, formatNum, TODAY } from "@/lib/utils";
@@ -582,9 +583,13 @@ function DeliveryDialog({
   const [qty, setQty] = React.useState<Record<string, number>>({});
   const [vehicle, setVehicle] = React.useState("");
   const [err, setErr] = React.useState("");
+  const lots = useInventory((s) => s.lots);
+  /** Stock in Finished Goods Stores (where deliveries are picked from), shared across lines of the same item. */
+  const inFgs = (itemId: string) => Math.max(0, freeQty(lots, itemId, fgStore()));
   React.useEffect(() => {
     if (open) {
-      setQty(Object.fromEntries(so.lines.map((l) => [l.id, Math.min(l.qty - l.delivered, itemById(l.itemId).onHand)])));
+      const lotsNow = useInventory.getState().lots;
+      setQty(Object.fromEntries(so.lines.map((l) => [l.id, Math.max(0, Math.min(l.qty - l.delivered, freeQty(lotsNow, l.itemId, fgStore())))])));
       setVehicle("");
       setErr("");
     }
@@ -594,6 +599,10 @@ function DeliveryDialog({
     const bad = so.lines.find((l) => (qty[l.id] ?? 0) > l.qty - l.delivered || (qty[l.id] ?? 0) < 0);
     if (bad) return setErr(`Quantity for ${itemById(bad.itemId).code} exceeds the remaining ${bad.qty - bad.delivered}`);
     if (!Object.values(qty).some((v) => v > 0)) return setErr("Enter a quantity on at least one line");
+    const want: Record<string, number> = {};
+    so.lines.forEach((l) => (want[l.itemId] = (want[l.itemId] ?? 0) + (qty[l.id] ?? 0)));
+    const short = Object.entries(want).find(([i, q]) => q > inFgs(i));
+    if (short) return setErr(`${itemById(short[0]).code}: only ${formatNum(inFgs(short[0]))} in Finished Goods Stores. Receive or transfer stock first.`);
     if (!/^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{0,3}\s?\d{3,4}$/i.test(vehicle.trim())) return setErr("Enter a valid vehicle number, e.g. MH14 GU 4471");
     onPost(Object.fromEntries(Object.entries(qty).filter(([, v]) => v > 0)), vehicle.toUpperCase());
   };
@@ -617,7 +626,7 @@ function DeliveryDialog({
           <tr className="border-b border-line">
             <th className="py-2 text-left font-medium">Item</th>
             <th className="py-2 text-right font-medium">Remaining</th>
-            <th className="py-2 text-right font-medium">In stock</th>
+            <th className="py-2 text-right font-medium">In FGS</th>
             <th className="w-32 py-2 text-right font-medium">Deliver now</th>
           </tr>
         </thead>
@@ -631,7 +640,7 @@ function DeliveryDialog({
                   <div className="font-mono text-2xs text-ink-3">{it.code}</div>
                 </td>
                 <td className="tabular py-2 text-right">{formatNum(l.qty - l.delivered)}</td>
-                <td className="tabular py-2 text-right text-ink-2">{formatNum(it.onHand)}</td>
+                <td className="tabular py-2 text-right text-ink-2">{formatNum(inFgs(l.itemId))}</td>
                 <td className="py-2 pl-3">
                   <Input type="number" min={0} className="text-right" aria-label={`Deliver quantity for ${it.code}`} value={qty[l.id] ?? 0} onChange={(e) => setQty((q) => ({ ...q, [l.id]: Number(e.target.value) }))} />
                 </td>

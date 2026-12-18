@@ -10,7 +10,8 @@ import { AppLauncher, CommandPalette } from "./launcher";
 import { type TenantSession, useApp, useFeatures, useRole } from "@/lib/store/app";
 import { moduleEnabled, pageEnabled } from "@/lib/entitlements";
 import { applyTenantCompany } from "@/lib/data/masters";
-import { useSales } from "@/lib/store/sales";
+import { openOrderReservations, useSales } from "@/lib/store/sales";
+import { useInventory } from "@/lib/store/inventory";
 import { usePurchase } from "@/lib/store/purchase";
 import { loadPurchaseModule, resetPurchaseDemo } from "@/lib/store/rfq";
 import { moduleForPath } from "@/lib/nav";
@@ -44,6 +45,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!tenantId) {
       if (useSales.getState().mode === "api") useSales.getState().resetToDemo();
       if (usePurchase.getState().mode === "api") resetPurchaseDemo();
+      if (useInventory.getState().mode === "api") useInventory.getState().resetToDemo();
       return;
     }
     if (!salesOn) return;
@@ -51,11 +53,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const load = () => {
       void useSales.getState().loadTenant().catch(() => undefined);
       void loadPurchaseModule().catch(() => undefined);
+      void useInventory.getState().loadTenant().catch(() => undefined);
     };
     load();
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
   }, [tenantId, salesOn]);
+
+  // Stock reserved for open sales orders follows those orders.
+  React.useEffect(() => {
+    const apply = () => useInventory.getState().setReservations(openOrderReservations(useSales.getState().orders));
+    apply();
+    return useSales.subscribe(apply);
+  }, []);
 
   // Keep a tenant user's access in step with super admin: re-check on load and whenever the tab regains focus.
   React.useEffect(() => {
