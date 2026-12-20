@@ -12,6 +12,7 @@ import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { fmtMin } from "@/components/manufacturing/common";
 import { itemById } from "@/lib/data/masters";
 import { useApp, useRole } from "@/lib/store/app";
+import { useInventory } from "@/lib/store/inventory";
 import { activeBomFor, type Bom, itemName, LOT, stdCost, useMfg, wcName } from "@/lib/store/manufacturing";
 import { formatDate, formatINR, formatNum } from "@/lib/utils";
 
@@ -34,20 +35,46 @@ export default function BomPage() {
   const boms = useMfg((s) => s.boms);
   const wos = useMfg((s) => s.wos);
   const wcs = useMfg((s) => s.wcs);
+  const inventoryItems = useInventory((s) => s.items);
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const [collapsed, setCollapsed] = React.useState<string[]>([]);
+  const [componentId, setComponentId] = React.useState("");
+  const [componentQty, setComponentQty] = React.useState(1);
 
   if (!bom) return <div className="p-10 text-center text-sm text-ink-3">BOM not found. <Link className="text-primary-700 underline" href="/manufacturing/boms">Back</Link></div>;
 
   const versions = boms.filter((b) => b.itemId === bom.itemId).sort((a, b) => b.version - a.version);
-  const cost = stdCost(bom, boms);
+  const cost = stdCost(bom, boms, 0, wcs);
   const editable = bom.status === "draft";
   const usedBy = wos.filter((w) => w.bomId === bom.id);
   const it = itemById(bom.itemId);
 
   const updateLine = (lineId: string, patch: Partial<Bom["lines"][number]>) =>
-    useMfg.setState((s) => ({ boms: s.boms.map((b) => (b.id === bom.id ? { ...b, lines: b.lines.map((l) => (l.id === lineId ? { ...l, ...patch } : l)) } : b)) }));
+    useMfg.getState().updateBom(bom.id, { lines: bom.lines.map((line) => (line.id === lineId ? { ...line, ...patch } : line)) });
+
+  const addComponent = () => {
+    const item = inventoryItems.find((candidate) => candidate.id === componentId);
+    if (!item || !(componentQty > 0) || bom.lines.some((line) => line.itemId === item.id)) return;
+    useMfg.getState().updateBom(bom.id, {
+      lines: [...bom.lines, { id: `line_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`, itemId: item.id, qty: componentQty, scrapPct: 0, issueMethod: "manual" }],
+    });
+  };
+
+  const addOperation = () => {
+    if (!wcs.length) {
+      toast.error("Add a work centre before adding a routing operation.");
+      return;
+    }
+    const seq = Math.max(0, ...bom.routing.map((op) => op.seq)) + 10;
+    useMfg.getState().updateBom(bom.id, {
+      routing: [...bom.routing, { seq, name: "Production", nameHi: "उत्पादन", wcId: wcs[0].id, setupMin: 0, runMin: 1 }],
+      routingCode: `RT-${it.code}-v${bom.version}`,
+    });
+  };
+
+  const updateOperation = (seq: number, patch: Partial<Bom["routing"][number]>) =>
+    useMfg.getState().updateBom(bom.id, { routing: bom.routing.map((op) => (op.seq === seq ? { ...op, ...patch } : op)) });
 
   // multi-level structure (quantities per 1 finished unit)
   const rows: TreeRow[] = [];
@@ -136,7 +163,24 @@ export default function BomPage() {
               label: "Components",
               count: bom.lines.length,
               content: (
-                <div className="overflow-x-auto rounded-lg border border-line">
+                <div>
+                  {editable && (
+                    <div className="mb-3 flex flex-wrap items-end gap-2">
+                      <Field label="Component" layout="vertical">
+                        <Select value={componentId} onChange={(event) => setComponentId(event.target.value)}>
+                          <option value="">Select an inventory item</option>
+                          {inventoryItems.filter((item) => item.id !== bom.itemId && !bom.lines.some((line) => line.itemId === item.id)).map((item) => (
+                            <option key={item.id} value={item.id}>{item.code} · {item.name}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Qty per product" layout="vertical">
+                        <Input type="number" min={0.01} step="0.01" value={componentQty} onChange={(event) => setComponentQty(Number(event.target.value))} />
+                      </Field>
+                      <Button size="sm" variant="secondary" disabled={!componentId || !(componentQty > 0)} onClick={addComponent}>Add component</Button>
+                    </div>
+                  )}
+                  <div className="overflow-x-auto rounded-lg border border-line">
                   <table className="w-full min-w-[760px] text-sm">
                     <thead className="bg-surface-2 text-xs text-ink-2">
                       <tr className="border-b border-line">
@@ -153,7 +197,7 @@ export default function BomPage() {
                       {bom.lines.map((l) => {
                         const ci = itemById(l.itemId);
                         const sub = activeBomFor(l.itemId, boms);
-                        const unit = sub ? stdCost(sub, boms).total : ci.standardCost;
+                        const unit = sub ? stdCost(sub, boms, 0, wcs).total : ci.standardCost;
                         return (
                           <tr key={l.id} className="border-b border-line last:border-0">
                             <td className="px-3 py-2">
@@ -196,6 +240,7 @@ export default function BomPage() {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               ),
             },
@@ -248,7 +293,9 @@ export default function BomPage() {
               label: "Operations",
               count: bom.routing.length,
               content: (
-                <div className="overflow-x-auto rounded-lg border border-line">
+                <div>
+                  {editable && <div className="mb-3 flex justify-end"><Button size="sm" variant="secondary" onClick={addOperation}>Add operation</Button></div>}
+                  <div className="overflow-x-auto rounded-lg border border-line">
                   <table className="w-full min-w-[680px] text-sm">
                     <thead className="bg-surface-2 text-xs text-ink-2">
                       <tr className="border-b border-line">
@@ -264,15 +311,21 @@ export default function BomPage() {
                       {bom.routing.map((r) => (
                         <tr key={r.seq} className="border-b border-line last:border-0">
                           <td className="tabular px-3 py-2 text-ink-3">{r.seq}</td>
-                          <td className="px-3 py-2 font-medium">{lang === "hi" ? r.nameHi : r.name}</td>
-                          <td className="px-2 py-2">{r.wcId === "jw" ? <span>{r.jobWorker} <Badge tone="info" dot={false}>Job-work</Badge></span> : wcName(r.wcId, wcs, lang)}</td>
-                          <td className="tabular px-2 py-2 text-right">{r.wcId === "jw" ? "—" : `${r.setupMin} min`}</td>
-                          <td className="tabular px-2 py-2 text-right">{r.wcId === "jw" ? "—" : `${r.runMin} min`}</td>
+                          <td className="px-3 py-2 font-medium">{editable ? <Input value={r.name} aria-label={`Operation ${r.seq} name`} onChange={(event) => updateOperation(r.seq, { name: event.target.value })} /> : lang === "hi" ? r.nameHi : r.name}</td>
+                          <td className="px-2 py-2">{editable ? (
+                            <Select value={r.wcId} aria-label={`Operation ${r.seq} work centre`} onChange={(event) => updateOperation(r.seq, { wcId: event.target.value })}>
+                              {wcs.map((workCentre) => <option key={workCentre.id} value={workCentre.id}>{workCentre.code} · {workCentre.name}</option>)}
+                              <option value="jw">Job-work (outside)</option>
+                            </Select>
+                          ) : r.wcId === "jw" ? <span>{r.jobWorker} <Badge tone="info" dot={false}>Job-work</Badge></span> : wcName(r.wcId, wcs, lang)}</td>
+                          <td className="tabular px-2 py-2 text-right">{editable && r.wcId !== "jw" ? <Input type="number" min={0} value={r.setupMin} aria-label={`Operation ${r.seq} setup minutes`} onChange={(event) => updateOperation(r.seq, { setupMin: Math.max(0, Number(event.target.value)) })} /> : r.wcId === "jw" ? "—" : `${r.setupMin} min`}</td>
+                          <td className="tabular px-2 py-2 text-right">{editable && r.wcId !== "jw" ? <Input type="number" min={0} step="0.01" value={r.runMin} aria-label={`Operation ${r.seq} run minutes`} onChange={(event) => updateOperation(r.seq, { runMin: Math.max(0, Number(event.target.value)) })} /> : r.wcId === "jw" ? "—" : `${r.runMin} min`}</td>
                           <td className="tabular px-3 py-2 text-right text-ink-2">{r.wcId === "jw" ? "Lead time 3 days" : fmtMin(r.setupMin + r.runMin * LOT)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               ),
             },

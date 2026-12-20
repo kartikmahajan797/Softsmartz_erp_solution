@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { MessageCircle, UserPlus } from "lucide-react";
+import { Copy, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
@@ -12,9 +12,10 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { workCentres } from "@/lib/data/masters";
-import { useRole } from "@/lib/store/app";
-import { attendanceFor, type Employee, type EmpType, isActive, useHr } from "@/lib/store/hr";
-import { formatDate, formatINR, TODAY } from "@/lib/utils";
+import { useApp, useRole } from "@/lib/store/app";
+import { useMfg } from "@/lib/store/manufacturing";
+import { attendanceFor, type Employee, type EmpType, hrToday, isActive, useHr } from "@/lib/store/hr";
+import { formatDate, formatINR } from "@/lib/utils";
 
 const DEPTS: Employee["department"][] = ["Production", "Quality", "Stores", "Maintenance", "Accounts", "Sales", "Admin"];
 
@@ -23,15 +24,21 @@ export default function EmployeesPage() {
   const role = useRole();
   const employees = useHr((s) => s.employees);
   const overrides = useHr((s) => s.overrides);
+  const mfgMode = useMfg((s) => s.mode);
+  const tenantWorkCentres = useMfg((s) => s.wcs);
   const [open, setOpen] = React.useState(false);
+  const todayDate = hrToday();
+  const availableWorkCentres = mfgMode === "api" ? tenantWorkCentres : workCentres;
 
-  const today = (e: Employee) => attendanceFor(e, TODAY, overrides);
+  const today = (e: Employee) => attendanceFor(e, todayDate, overrides);
   const onShift = (e: Employee) => {
     const r = today(e);
     return !!r && (r.status === "present" || r.status === "late") && !r.out;
   };
   const active = employees.filter(isActive);
-  const exitedYear = employees.filter((e) => e.exitOn && e.exitOn > "2025-10-02" && e.exitOn <= TODAY).length;
+  const canCreate = ["owner", "manager", "production", "accountant"].includes(role.key);
+  const yearAgo = new Date(Date.parse(`${todayDate}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
+  const exitedYear = employees.filter((e) => e.exitOn && e.exitOn > yearAgo && e.exitOn <= todayDate).length;
   const attrition = (exitedYear / Math.max(active.length + exitedYear / 2, 1)) * 100;
 
   const columns: Column<Employee>[] = [
@@ -57,7 +64,7 @@ export default function EmployeesPage() {
         e.workCentres.length ? (
           <span className="flex flex-wrap gap-1">
             {e.workCentres.map((w) => (
-              <span key={w} className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-2xs text-ink-2">{workCentres.find((x) => x.id === w)?.code}</span>
+              <span key={w} className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-2xs text-ink-2">              {availableWorkCentres.find((x) => x.id === w)?.code}</span>
             ))}
           </span>
         ) : (
@@ -81,14 +88,16 @@ export default function EmployeesPage() {
       },
     },
     { key: "joined", header: "Joined", value: (e) => e.joinedOn, cell: (e) => formatDate(e.joinedOn) },
-    { key: "rate", header: "Labour ₹/h", align: "right", cost: true, value: (e) => e.labourRate, cell: (e) => (e.labourRate ? formatINR(e.labourRate) : <span className="text-ink-3">Indirect</span>) },
+    ...(role.key === "owner" || role.key === "accountant"
+      ? [{ key: "rate" as const, header: "Labour ₹/h", align: "right" as const, cost: true, value: (e: Employee) => e.labourRate, cell: (e: Employee) => (e.labourRate ? formatINR(e.labourRate) : <span className="text-ink-3">Indirect</span>) }]
+      : []),
   ];
 
   return (
     <>
       <ListPage
         title="Employees"
-        subtitle="Employee master — operators sign in on shop-floor terminals; labour rate feeds order costing"
+        subtitle="Employee records, shop-floor skills, attendance, leave, and payroll labour rates"
         crumbs={[{ label: "People", href: "/hr/employees" }, { label: "Employees" }]}
         rows={employees}
         columns={columns}
@@ -96,7 +105,7 @@ export default function EmployeesPage() {
         search={(e) => `${e.name} ${e.nameHi} ${e.code} ${e.designation} ${e.department} ${e.agency ?? ""}`}
         placeholder="Search name (English / हिन्दी), code, designation…"
         defaultFilters={["active"]}
-        onNew={() => setOpen(true)}
+        onNew={canCreate ? () => setOpen(true) : undefined}
         newLabel="New employee"
         stats={[
           { label: "Headcount", value: active.length, hint: `${active.filter((e) => e.department === "Production").length} in production`, filter: "active" },
@@ -121,14 +130,31 @@ export default function EmployeesPage() {
           { key: "agency", label: "Contractor agency", by: (e) => e.agency ?? "Direct (on payroll)" },
         ]}
         bulkActions={[
-          { label: "Send WhatsApp", icon: <MessageCircle className="size-3.5" />, run: (rows) => toast.success(`Message queued to ${rows.length} employees`, { description: "Approved template: shift_update" }) },
+          { label: "Copy phone numbers", icon: <Copy className="size-3.5" />, run: (rows) => {
+            const phones = rows.map((employee) => employee.phone).filter((phone) => phone && phone !== "—");
+            void (async () => {
+              try {
+                await navigator.clipboard.writeText(phones.join("\n"));
+                toast.success(`${phones.length} phone number${phones.length === 1 ? "" : "s"} copied`);
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Could not copy phone numbers");
+              }
+            })();
+          } },
         ]}
       />
       <NewEmployeeDialog
         open={open}
         onOpenChange={setOpen}
         onCreated={(id) => {
-          toast.success("Employee created", { description: role.seesCost ? "Set labour rate and statutory IDs on the record" : "HR will complete pay details" });
+          const description = role.key === "owner"
+            ? "You can complete pay inputs and assign manufacturing skills"
+            : role.key === "accountant"
+              ? "You can complete pay inputs; manufacturing skills are managed by the owner or production head"
+              : role.key === "production"
+                ? "You can assign manufacturing skills; pay inputs are restricted to the owner and accountant"
+                : "Pay inputs and manufacturing skills are managed by authorized roles";
+          toast.success("Employee created", { description });
           router.push(`/hr/employees/${id}`);
         }}
       />
@@ -137,12 +163,16 @@ export default function EmployeesPage() {
 }
 
 function NewEmployeeDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (id: string) => void }) {
-  const employees = useHr((s) => s.employees);
-  const [f, setF] = React.useState({ name: "", department: "Production" as Employee["department"], designation: "", type: "permanent" as EmpType, agency: "", shift: "A" as Employee["defaultShift"], joinedOn: TODAY, phone: "" });
+  const role = useRole();
+  const tenantSession = useApp((s) => !!s.session);
+  const createEmployee = useHr((s) => s.createEmployee);
+  const todayDate = tenantSession ? new Date().toISOString().slice(0, 10) : hrToday();
+  const [f, setF] = React.useState(() => ({ name: "", department: "Production" as Employee["department"], designation: "", type: "permanent" as EmpType, agency: "", shift: "A" as Employee["defaultShift"], joinedOn: todayDate, phone: "" }));
   const [err, setErr] = React.useState<Record<string, string>>({});
+  const [saving, setSaving] = React.useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
 
-  const submit = () => {
+  const submit = async () => {
     const e: Record<string, string> = {};
     if (!f.name.trim()) e.name = "Required";
     if (!f.designation.trim()) e.designation = "Required";
@@ -150,37 +180,41 @@ function NewEmployeeDialog({ open, onOpenChange, onCreated }: { open: boolean; o
     if (f.phone && !/^\+?[\d ]{10,14}$/.test(f.phone)) e.phone = "Enter a 10-digit mobile number";
     setErr(e);
     if (Object.keys(e).length) return;
-    const n = employees.length + 1;
-    const base = employees[0];
-    const emp: Employee = {
-      ...base,
-      id: `e${Date.now()}`,
-      code: `EMP-${1000 + n}`,
-      name: f.name.trim(),
-      nameHi: "",
-      operatorId: undefined,
-      department: f.department,
-      designation: f.designation.trim(),
-      type: f.type,
-      agency: f.type === "contract" ? f.agency.trim() : undefined,
-      joinedOn: f.joinedOn,
-      exitOn: undefined,
-      phone: f.phone || "—",
-      uan: undefined,
-      esic: undefined,
-      payBasis: f.type === "contract" ? "daily" : "monthly",
-      payRate: 0,
-      labourRate: 0,
-      defaultShift: f.shift,
-      workCentres: [],
-      skills: {},
-      documents: [],
-      activities: [{ id: `c${Date.now()}`, at: `${TODAY}T14:05:00`, user: "Rajesh Agarwal", kind: "created", text: "Employee created", device: "Chrome · Windows" }],
-    };
-    useHr.setState((s) => ({ employees: [...s.employees, emp], roster: { ...s.roster, [emp.id]: Array.from({ length: 7 }, (_, d) => (d === 6 ? "O" : f.shift)) } }));
-    onOpenChange(false);
-    setF({ name: "", department: "Production", designation: "", type: "permanent", agency: "", shift: "A", joinedOn: TODAY, phone: "" });
-    onCreated(emp.id);
+    setSaving(true);
+    try {
+      const emp = await createEmployee({
+        name: f.name.trim(),
+        nameHi: "",
+        department: f.department,
+        designation: f.designation.trim(),
+        type: f.type,
+        agency: f.type === "contract" ? f.agency.trim() : undefined,
+        joinedOn: f.joinedOn,
+        phone: f.phone.trim(),
+        gender: "M",
+        dob: "",
+        address: "",
+        uan: undefined,
+        esic: undefined,
+        pan: "",
+        aadhaarLast4: "",
+        bank: { name: "", account: "", ifsc: "" },
+        payBasis: f.type === "contract" ? "daily" : "monthly",
+        payRate: 0,
+        labourRate: 0,
+        defaultShift: f.shift,
+        workCentres: [],
+        skills: {},
+        documents: [],
+      }, role.user);
+      onOpenChange(false);
+      setF({ name: "", department: "Production", designation: "", type: "permanent", agency: "", shift: "A", joinedOn: tenantSession ? new Date().toISOString().slice(0, 10) : hrToday(), phone: "" });
+      onCreated(emp.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not create employee");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -188,17 +222,17 @@ function NewEmployeeDialog({ open, onOpenChange, onCreated }: { open: boolean; o
       open={open}
       onOpenChange={onOpenChange}
       title="New employee"
-      description="Basic details now — statutory IDs, bank and skills can be added on the record."
+      description="Add basic details now. Pay inputs and manufacturing skills can be managed on the employee record; statutory and bank details stay in your authorized payroll system."
       size="lg"
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={submit}><UserPlus /> Create employee</Button>
+          <Button variant="primary" onClick={() => void submit()} disabled={saving}><UserPlus /> {saving ? "Creating…" : "Create employee"}</Button>
         </>
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field layout="vertical" label="Full name" required error={err.name} htmlFor="ne-name"><Input id="ne-name" aria-invalid={!!err.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="As per Aadhaar" /></Field>
+        <Field layout="vertical" label="Full name" required error={err.name} htmlFor="ne-name"><Input id="ne-name" aria-invalid={!!err.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Employee name" /></Field>
         <Field layout="vertical" label="Mobile" error={err.phone} htmlFor="ne-ph"><Input id="ne-ph" value={f.phone} onChange={(e) => set("phone", e.target.value)} placeholder="+91 98XXX XXXXX" /></Field>
         <Field layout="vertical" label="Department" htmlFor="ne-dept">
           <Select id="ne-dept" value={f.department} onChange={(e) => set("department", e.target.value as Employee["department"])}>{DEPTS.map((d) => <option key={d}>{d}</option>)}</Select>

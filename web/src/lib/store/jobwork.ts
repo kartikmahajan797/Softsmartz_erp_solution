@@ -1,8 +1,12 @@
 "use client";
 
 import { create } from "zustand";
+import { toast } from "sonner";
 import type { Activity } from "@/components/erp/form-view";
-import { company, partyById } from "@/lib/data/masters";
+import { company, defaultWarehouse, partyById } from "@/lib/data/masters";
+import { useApp } from "@/lib/store/app";
+import { useInventory } from "@/lib/store/inventory";
+import { tenantApi } from "@/lib/tenant-sync";
 import { daysBetween, TODAY } from "@/lib/utils";
 
 /* Job-work (FR-JW-01..05): goods sent to job-workers under delivery challan, tracked against
@@ -18,6 +22,7 @@ export interface ChallanLine {
   returned: number;
   loss: number;
   scrapReturned: number;
+  sourceWarehouseId?: string;
 }
 
 export interface JWReceipt {
@@ -53,7 +58,7 @@ export function dueDate(c: Pick<Challan, "date" | "goodsClass">) {
   return d.toISOString().slice(0, 10);
 }
 
-export const pendingQty = (l: ChallanLine) => l.qty - l.returned - l.loss;
+export const pendingQty = (l: ChallanLine) => l.qty - l.returned - l.loss - l.scrapReturned;
 
 export function challanState(c: Challan) {
   const pending = c.lines.reduce((a, l) => a + pendingQty(l), 0);
@@ -122,72 +127,203 @@ const seed: Challan[] = [
 ];
 
 interface JobworkState {
+  mode: "demo" | "api";
+  loaded: boolean;
   challans: Challan[];
-  addChallan: (c: Omit<Challan, "id" | "number" | "activities" | "receipts">, user: string) => Challan;
-  updateChallan: (id: string, patch: Partial<Challan>) => void;
-  issue: (id: string, user: string) => void;
-  receive: (id: string, r: Omit<JWReceipt, "id" | "number" | "billNumber" | "date">, user: string) => JWReceipt;
-  log: (id: string, user: string, text: string) => void;
+  loadTenant: () => Promise<void>;
+  resetToDemo: () => void;
+  addChallan: (c: Omit<Challan, "id" | "number" | "activities" | "receipts">, user: string) => Promise<Challan>;
+  updateChallan: (id: string, patch: Partial<Challan>) => Promise<Challan>;
+  issue: (id: string, user: string, ewayBill?: { number: string; validTill: string }) => Promise<Challan>;
+  receive: (id: string, r: Omit<JWReceipt, "id" | "number" | "date">, user: string) => Promise<JWReceipt>;
+  log: (id: string, user: string, text: string) => Promise<void>;
 }
 
 const stamp = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
 
-export const useJobwork = create<JobworkState>()((set, get) => ({
+let sessionGeneration = 0;
+let loadSequence = 0;
+let loadedTenantId: string | null = null;
+
+const demoState = (): Pick<JobworkState, "mode" | "loaded" | "challans"> => ({
+  mode: "demo",
+  loaded: true,
   challans: seed,
-  addChallan: (c, user) => {
-    const n = Math.max(...get().challans.map((x) => Number(x.number.slice(-4)))) + 1;
-    const created: Challan = { ...c, id: `jw${Date.now()}`, number: `JWC/26-27/${String(n).padStart(4, "0")}`, receipts: [], activities: [act(`a${Date.now()}`, stamp(), user, "created", "Draft created")] };
-    set((s) => ({ challans: [created, ...s.challans] }));
-    return created;
-  },
-  updateChallan: (id, patch) => set((s) => ({ challans: s.challans.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
-  issue: (id, user) => {
-    const c = get().challans.find((x) => x.id === id)!;
-    const inter = isInterstate(c);
-    const eway = inter
-      ? { number: `74${Math.floor(10 + Math.random() * 89)} ${Math.floor(1000 + Math.random() * 8999)} ${Math.floor(1000 + Math.random() * 8999)}`, generatedAt: stamp(), validTill: `${TODAY}T23:59:00` }
-      : undefined;
-    set((s) => ({
-      challans: s.challans.map((x) =>
-        x.id === id
-          ? {
-              ...x,
-              status: "issued",
-              date: TODAY,
-              ewayBill: eway ?? x.ewayBill,
-              activities: [
-                act(`a${Date.now()}`, stamp(), user, "posted", `Challan issued · stock moved to JW warehouse${eway ? ` · e-way bill ${eway.number} via GSP (inter-state, mandatory)` : ""}`),
-                ...x.activities,
-              ],
-            }
-          : x,
-      ),
+});
+
+const refreshTenantInventory = () => {
+  void useInventory.getState().loadTenant().catch((error: unknown) => {
+    toast.error(error instanceof Error ? `Job-work posted, but inventory refresh failed: ${error.message}` : "Job-work posted, but inventory refresh failed");
+  });
+};
+
+export const useJobwork = create<JobworkState>()((set, get) => {
+  const replaceChallan = (challan: Challan) => {
+    set((state) => ({
+      challans: [challan, ...state.challans.filter((existing) => existing.id !== challan.id)],
     }));
-  },
-  receive: (id, r, user) => {
-    const c = get().challans.find((x) => x.id === id)!;
-    const n = get().challans.reduce((a, x) => a + x.receipts.length, 0) + 12;
-    const receipt: JWReceipt = { ...r, id: `r${Date.now()}`, number: `JWR/26-27/${String(n).padStart(4, "0")}`, date: TODAY, billNumber: `PB-2026-${String(147 + n - 12).padStart(5, "0")}` };
-    const lines = c.lines.map((l) => {
-      const rl = r.lines.find((x) => x.lineId === l.id);
-      return rl ? { ...l, returned: l.returned + rl.returned, loss: l.loss + rl.loss, scrapReturned: l.scrapReturned + rl.scrap } : l;
-    });
-    const done = lines.every((l) => pendingQty(l) <= 0);
-    set((s) => ({
-      challans: s.challans.map((x) =>
-        x.id === id
+  };
+
+  return {
+    ...demoState(),
+
+    loadTenant: async () => {
+      const tenantId = useApp.getState().session?.tenant.id ?? null;
+      const tenantChanged = tenantId !== loadedTenantId;
+      const shouldClear = tenantChanged || get().mode !== "api";
+      if (tenantChanged) {
+        sessionGeneration += 1;
+        loadedTenantId = tenantId;
+      }
+      const generation = sessionGeneration;
+      const request = ++loadSequence;
+      set({ mode: "api", loaded: false, ...(shouldClear ? { challans: [] } : {}) });
+      try {
+        const state = await tenantApi<{ challans: Challan[] }>("jobwork", "");
+        if (generation !== sessionGeneration || request !== loadSequence) return;
+        set({ mode: "api", loaded: true, challans: state.challans });
+      } catch (error) {
+        if (generation !== sessionGeneration || request !== loadSequence) return;
+        toast.error(error instanceof Error ? error.message : "Could not load tenant job-work data");
+        throw error;
+      }
+    },
+
+    resetToDemo: () => {
+      sessionGeneration += 1;
+      loadSequence += 1;
+      loadedTenantId = useApp.getState().session?.tenant.id ?? null;
+      set(demoState());
+    },
+
+    addChallan: async (draft, user) => {
+      if (get().mode === "api") {
+        const id = `jw_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        const record = { ...draft, id, number: "", receipts: [], activities: [] };
+        const generation = sessionGeneration;
+        const challan = await tenantApi<Challan>("jobwork", `/challans/${id}`, "PUT", { record });
+        if (generation === sessionGeneration) replaceChallan(challan);
+        return challan;
+      }
+      const existing = get().challans.map((challan) => Number(challan.number.slice(-4))).filter(Number.isFinite);
+      const n = Math.max(0, ...existing) + 1;
+      const created: Challan = {
+        ...draft,
+        id: `jw${Date.now()}`,
+        number: `JWC/${String(draft.date).slice(2, 4)}-${String(Number(String(draft.date).slice(2, 4)) + 1).padStart(2, "0")}/${String(n).padStart(4, "0")}`,
+        receipts: [],
+        activities: [act(`a${Date.now()}`, stamp(), user, "created", "Draft created")],
+      };
+      set((state) => ({ challans: [created, ...state.challans] }));
+      return created;
+    },
+
+    updateChallan: async (id, patch) => {
+      const current = get().challans.find((challan) => challan.id === id);
+      if (!current) throw new Error("Challan not found");
+      const updated = { ...current, ...patch };
+      if (get().mode === "api") {
+        const generation = sessionGeneration;
+        const saved = await tenantApi<Challan>("jobwork", `/challans/${id}`, "PUT", { record: updated });
+        if (generation === sessionGeneration) replaceChallan(saved);
+        return saved;
+      }
+      replaceChallan(updated);
+      return updated;
+    },
+
+    issue: async (id, user, ewayBill) => {
+      const current = get().challans.find((challan) => challan.id === id);
+      if (!current) throw new Error("Challan not found");
+      if (isInterstate(current) && !ewayBill) throw new Error("An externally issued e-way bill is required for inter-state movement");
+      if (get().mode === "api") {
+        const generation = sessionGeneration;
+        const result = await tenantApi<{ challan: Challan }>("jobwork", `/challans/${id}/issue`, "POST", { ewayBill });
+        if (generation === sessionGeneration) {
+          replaceChallan(result.challan);
+          refreshTenantInventory();
+        }
+        return result.challan;
+      }
+      const eway = ewayBill
+        ? { number: ewayBill.number.replace(/\s/g, ""), generatedAt: stamp(), validTill: ewayBill.validTill }
+        : undefined;
+      const lines = current.lines.map((line) => {
+        if (line.description) return line;
+        const type = useInventory.getState().items.find((item) => item.id === line.itemId)?.type;
+        return { ...line, sourceWarehouseId: defaultWarehouse(type === "fg" ? "dispatch" : "production") };
+      });
+      const updated: Challan = {
+        ...current,
+        lines,
+        status: "issued",
+        date: TODAY,
+        ...(eway ? { ewayBill: eway } : {}),
+        activities: [
+          act(`a${Date.now()}`, stamp(), user, "posted", `Challan issued · stock moved to job-worker warehouse${eway ? ` · external e-way bill ${eway.number} recorded` : ""}`),
+          ...current.activities,
+        ],
+      };
+      replaceChallan(updated);
+      return updated;
+    },
+
+    receive: async (id, receiptInput, user) => {
+      const current = get().challans.find((challan) => challan.id === id);
+      if (!current) throw new Error("Challan not found");
+      if (get().mode === "api") {
+        const generation = sessionGeneration;
+        const result = await tenantApi<{ challan: Challan; receipt: JWReceipt }>(
+          "jobwork", `/challans/${id}/receipts`, "POST",
+          { lines: receiptInput.lines, charges: receiptInput.charges, billNumber: receiptInput.billNumber },
+        );
+        if (generation === sessionGeneration) {
+          replaceChallan(result.challan);
+          refreshTenantInventory();
+        }
+        return result.receipt;
+      }
+      const receipt: JWReceipt = {
+        ...receiptInput,
+        id: `r${Date.now()}`,
+        number: `JWR/${String(TODAY).slice(2, 4)}-${String(Number(String(TODAY).slice(2, 4)) + 1).padStart(2, "0")}/${String(get().challans.reduce((sum, challan) => sum + challan.receipts.length, 0) + 1).padStart(4, "0")}`,
+        date: TODAY,
+      };
+      const lines = current.lines.map((line) => {
+        const receiptLine = receipt.lines.find((entry) => entry.lineId === line.id);
+        return receiptLine
           ? {
-              ...x,
-              lines,
-              status: done ? "closed" : "partially_returned",
-              receipts: [...x.receipts, receipt],
-              activities: [act(`a${Date.now()}`, stamp(), user, "posted", `Receipt ${receipt.number} · charges bill ${receipt.billNumber} created`), ...x.activities],
+              ...line,
+              returned: line.returned + receiptLine.returned,
+              loss: line.loss + receiptLine.loss,
+              scrapReturned: line.scrapReturned + receiptLine.scrap,
             }
-          : x,
-      ),
-    }));
-    return receipt;
-  },
-  log: (id, user, text) =>
-    set((s) => ({ challans: s.challans.map((c) => (c.id === id ? { ...c, activities: [act(`a${Date.now()}`, stamp(), user, "note", text), ...c.activities] } : c)) })),
-}));
+          : line;
+      });
+      const done = lines.every((line) => pendingQty(line) <= 0);
+      replaceChallan({
+        ...current,
+        lines,
+        status: done ? "closed" : "partially_returned",
+        receipts: [...current.receipts, receipt],
+        activities: [act(`a${Date.now()}`, stamp(), user, "posted", `Receipt ${receipt.number} posted`), ...current.activities],
+      });
+      return receipt;
+    },
+
+    log: async (id, user, text) => {
+      const current = get().challans.find((challan) => challan.id === id);
+      if (!current) throw new Error("Challan not found");
+      if (get().mode === "api") {
+        const generation = sessionGeneration;
+        const saved = await tenantApi<Challan>("jobwork", `/challans/${id}/notes`, "POST", { text });
+        if (generation === sessionGeneration) replaceChallan(saved);
+        return;
+      }
+      replaceChallan({
+        ...current,
+        activities: [act(`a${Date.now()}`, stamp(), user, "note", text), ...current.activities],
+      });
+    },
+  };
+});

@@ -9,11 +9,11 @@ import { AttBadge, EmpCell } from "@/components/hr/common";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Tip } from "@/components/ui/overlay";
-import { useRole } from "@/lib/store/app";
-import { ATT_TONE, type AttRecord, type AttStatus, attendanceFor, daysInMonth, type Employee, holidayName, isActive, isoDay, monthSummary, useHr, weekday } from "@/lib/store/hr";
+import { useApp, useRole } from "@/lib/store/app";
+import { ATT_TONE, type AttRecord, type AttStatus, attendanceFor, daysInMonth, type Employee, holidayName, hrToday, isActive, isoDay, monthSummary, useHr, weekday } from "@/lib/store/hr";
 import { cn, formatDate, formatNum, TODAY } from "@/lib/utils";
 
-type Row = { id: string; e: Employee; r: AttRecord | null };
+type Row = { id: string; e: Employee; r: AttRecord | null; date: string };
 
 const SOURCE = {
   terminal: { label: "Terminal", icon: <Tablet className="size-3.5" /> },
@@ -26,23 +26,33 @@ const DOW = ["S", "M", "T", "W", "T", "F", "S"];
 
 export default function AttendancePage() {
   const role = useRole();
+  const tenantId = useApp((s) => s.session?.tenant.id);
   const employees = useHr((s) => s.employees);
   const overrides = useHr((s) => s.overrides);
-  const [date, setDate] = React.useState(TODAY);
+  const mode = useHr((s) => s.mode);
+  const weekStart = useHr((s) => s.weekStart);
+  const loadTenant = useHr((s) => s.loadTenant);
+  const todayDate = mode === "api" ? hrToday() : TODAY;
+  const [date, setDate] = React.useState(() => tenantId ? new Date().toISOString().slice(0, 10) : TODAY);
   const [view, setView] = React.useState<"day" | "month">("day");
   const [q, setQ] = React.useState("");
   const [status, setStatus] = React.useState<"" | AttStatus>("");
   const [edit, setEdit] = React.useState<Row | null>(null);
 
   const month = date.slice(0, 7);
+  React.useEffect(() => {
+    if (mode === "api") {
+      void loadTenant({ month, weekStart }).catch(() => undefined);
+    }
+  }, [mode, loadTenant, month, weekStart]);
   const staff = employees.filter((e) => e.joinedOn <= date && (isActive(e) || (e.exitOn && e.exitOn >= `${month}-01`)));
   const match = (e: Employee) => !q || `${e.name} ${e.nameHi} ${e.code} ${e.department}`.toLowerCase().includes(q.toLowerCase());
 
-  const rows: Row[] = staff.map((e) => ({ id: e.id, e, r: attendanceFor(e, date, overrides) })).filter((x) => match(x.e) && (!status || x.r?.status === status));
+  const rows: Row[] = staff.map((e) => ({ id: e.id, e, r: attendanceFor(e, date, overrides), date })).filter((x) => match(x.e) && (!status || x.r?.status === status));
   const all = staff.map((e) => attendanceFor(e, date, overrides));
   const count = (s: AttStatus[]) => all.filter((r) => r && s.includes(r.status)).length;
   const otTotal = all.reduce((a, r) => a + (r?.otHours ?? 0), 0);
-  const expected = all.filter((r) => r && !["weekly_off", "holiday"].includes(r.status)).length;
+  const expected = holidayName(date) ? (weekday(date) === 0 ? 0 : staff.filter((e) => e.department === "Production").length) : weekday(date) === 0 ? 0 : staff.length;
 
   const columns: Column<Row>[] = [
     { key: "emp", header: "Employee", value: (x) => x.e.name, cell: (x) => <EmpCell e={x.e} sub={`${x.e.code} · ${x.e.department}`} /> },
@@ -68,15 +78,17 @@ export default function AttendancePage() {
       header: "",
       align: "right",
       sortable: false,
-      cell: (x) =>
-        x.r && x.r.status !== "awaited" ? (
-          <Button size="xs" variant="ghost" onClick={(ev) => { ev.stopPropagation(); setEdit(x); }}>Regularise</Button>
-        ) : null,
+      cell: (x) => (
+      <Button size="xs" variant="ghost" onClick={(ev) => { ev.stopPropagation(); setEdit(x); }}>
+        {x.r ? "Regularise" : "Record"}
+      </Button>
+      ),
     },
   ];
 
   const exportCsv = () => {
-    const csv = ["Code,Name,Department,Date,Status,In,Out,OT hours,Source", ...rows.map((x) => [x.e.code, x.e.name, x.e.department, date, x.r?.status ?? "", x.r?.in ?? "", x.r?.out ?? "", x.r?.otHours ?? 0, x.r?.source ?? ""].join(","))].join("\n");
+    const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+    const csv = ["Code,Name,Department,Date,Status,In,Out,OT hours,Source", ...rows.map((x) => [x.e.code, x.e.name, x.e.department, date, x.r?.status ?? "", x.r?.in ?? "", x.r?.out ?? "", x.r?.otHours ?? 0, x.r?.source ?? ""].map(csvCell).join(","))].join("\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     a.download = `attendance-${date}.csv`;
@@ -91,15 +103,15 @@ export default function AttendancePage() {
         <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Attendance</h1>
-            <p className="mt-0.5 text-sm text-ink-3">Punches from shop-floor terminals and biometric devices; corrections are logged as regularisations</p>
+            <p className="mt-0.5 text-sm text-ink-3">Daily register and monthly summary; attendance entries and corrections are saved to this tenant</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-md border border-line-strong shadow-xs">
               <Button variant="ghost" size="icon" aria-label="Previous day" onClick={() => setDate((d) => shiftDate(d, view === "day" ? -1 : -daysInMonth(d.slice(0, 7))))}><ChevronLeft /></Button>
-              <Input type="date" aria-label="Date" value={date} max={TODAY} onChange={(e) => e.target.value && setDate(e.target.value)} className="h-8 w-[150px] rounded-none border-y-0 shadow-none" />
-              <Button variant="ghost" size="icon" aria-label="Next day" disabled={date >= TODAY} onClick={() => setDate((d) => { const n = shiftDate(d, view === "day" ? 1 : daysInMonth(d.slice(0, 7))); return n > TODAY ? TODAY : n; })}><ChevronRight /></Button>
+              <Input type="date" aria-label="Date" value={date} max={todayDate} onChange={(e) => e.target.value && setDate(e.target.value)} className="h-8 w-[150px] rounded-none border-y-0 shadow-none" />
+              <Button variant="ghost" size="icon" aria-label="Next day" disabled={date >= todayDate} onClick={() => setDate((d) => { const n = shiftDate(d, view === "day" ? 1 : daysInMonth(d.slice(0, 7))); return n > todayDate ? todayDate : n; })}><ChevronRight /></Button>
             </div>
-            <Button onClick={() => setDate(TODAY)} disabled={date === TODAY}>Today</Button>
+            <Button onClick={() => setDate(todayDate)} disabled={date === todayDate}>Today</Button>
             <div className="flex rounded-md border border-line-strong p-0.5 shadow-xs" role="group" aria-label="View">
               <Tip label="Day register"><button aria-pressed={view === "day"} onClick={() => setView("day")} className={cn("flex h-6 items-center gap-1 rounded px-2 text-xs", view === "day" ? "bg-primary-600 text-white" : "text-ink-3 hover:bg-surface-3")}><List className="size-3.5" /> Day</button></Tip>
               <Tip label="Month heatmap"><button aria-pressed={view === "month"} onClick={() => setView("month")} className={cn("flex h-6 items-center gap-1 rounded px-2 text-xs", view === "month" ? "bg-primary-600 text-white" : "text-ink-3 hover:bg-surface-3")}><Grid3x3 className="size-3.5" /> Month</button></Tip>
@@ -234,23 +246,27 @@ function RegulariseDialog({ row, onClose, user }: { row: Row | null; onClose: ()
   const [err, setErr] = React.useState("");
   const [loadedFor, setLoadedFor] = React.useState<string | null>(null);
 
-  const key = row ? `${row.e.id}|${row.r?.date}` : null;
-  if (row?.r && key !== loadedFor) {
+  const key = row ? `${row.e.id}|${row.date}` : null;
+  if (row && key !== loadedFor) {
     setLoadedFor(key);
-    setF({ status: row.r.status, in: row.r.in ?? "", out: row.r.out ?? "", ot: String(row.r.otHours), reason: "" });
+    setF({ status: row.r?.status === "awaited" || !row.r ? "present" : row.r.status, in: row.r?.in ?? "", out: row.r?.out ?? "", ot: String(row.r?.otHours ?? 0), reason: "" });
     setErr("");
   }
 
-  const save = () => {
-    if (!row?.r) return;
+  const save = async () => {
+    if (!row) return;
     if (f.reason.trim().length < 5) return setErr("Give a reason (at least 5 characters) — it is stored in the audit log");
     const working = ["present", "late", "half_day"].includes(f.status);
     if (working && !/^\d{2}:\d{2}$/.test(f.in)) return setErr("In time is required for a working status");
     const ot = Number(f.ot);
     if (!Number.isFinite(ot) || ot < 0 || ot > 12) return setErr("OT must be between 0 and 12 hours");
-    regularise({ ...row.r, status: f.status, in: working ? f.in : undefined, out: working ? f.out || undefined : undefined, otHours: working ? ot : 0, note: f.reason.trim() }, user);
-    toast.success(`Attendance regularised for ${row.e.name}`, { description: `${formatDate(row.r.date)} · ${ATT_TONE[f.status].label}` });
-    onClose();
+    try {
+      await regularise({ empId: row.e.id, date: row.date, status: f.status, in: working ? f.in : undefined, out: working ? f.out || undefined : undefined, source: "manual", otHours: working ? ot : 0, note: f.reason.trim() }, user);
+      toast.success(`${row.r ? "Attendance regularised" : "Attendance recorded"} for ${row.e.name}`, { description: `${formatDate(row.date)} · ${ATT_TONE[f.status].label}` });
+      onClose();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save attendance");
+    }
   };
 
   return (
@@ -258,8 +274,8 @@ function RegulariseDialog({ row, onClose, user }: { row: Row | null; onClose: ()
       open={!!row}
       onOpenChange={(o) => !o && onClose()}
       title="Regularise attendance"
-      description={row?.r ? `${row.e.name} · ${formatDate(row.r.date)} · Shift ${row.e.defaultShift}` : undefined}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}>Save correction</Button></>}
+      description={row ? `${row.e.name} · ${formatDate(row.date)} · Shift ${row.e.defaultShift}` : undefined}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={() => void save()}>{row?.r ? "Save correction" : "Save attendance"}</Button></>}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field layout="vertical" label="Status" htmlFor="rg-st" className="sm:col-span-2">

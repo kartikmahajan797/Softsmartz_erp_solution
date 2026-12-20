@@ -64,7 +64,7 @@ export default function JobCardsPage() {
   ];
 
   const setStatus = (j: JobCard, status: JobCard["status"]) => {
-    useMfg.setState((s) => ({ jcs: s.jcs.map((x) => (x.id === j.id ? { ...x, status, lastEventAt: `2026-10-02T${new Date().toTimeString().slice(0, 8)}` } : x)) }));
+    useMfg.getState().updateJobCard(j.id, { status, lastEventAt: new Date().toISOString() });
     setOpen((o) => (o ? { ...o, status } : o));
     toast.success(`${j.number} ${status === "running" ? "started" : status === "paused" ? "paused" : "completed"}`, { description: "Supervisor entry · recorded in audit log" });
   };

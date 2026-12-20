@@ -14,6 +14,9 @@ import { openOrderReservations, useSales } from "@/lib/store/sales";
 import { useInventory } from "@/lib/store/inventory";
 import { usePurchase } from "@/lib/store/purchase";
 import { loadPurchaseModule, resetPurchaseDemo } from "@/lib/store/rfq";
+import { useMfg } from "@/lib/store/manufacturing";
+import { useJobwork } from "@/lib/store/jobwork";
+import { useHr } from "@/lib/store/hr";
 import { moduleForPath } from "@/lib/nav";
 import { usePlatform } from "@/lib/store/platform";
 import { Button } from "@/components/ui/button";
@@ -33,6 +36,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const hasSession = useApp((s) => !!s.session);
   const tenantId = useApp((s) => s.session?.tenant.id);
   const salesOn = features === null || features.includes("core.erp");
+  const jobworkOn = features === null || features.includes("jobwork");
+  const hrOn = features === null || features.includes("hr.people");
   const setSession = useApp((s) => s.setSession);
   const signOut = useApp((s) => s.signOut);
   const owner = moduleForPath(pathname);
@@ -46,19 +51,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (useSales.getState().mode === "api") useSales.getState().resetToDemo();
       if (usePurchase.getState().mode === "api") resetPurchaseDemo();
       if (useInventory.getState().mode === "api") useInventory.getState().resetToDemo();
+      if (useMfg.getState().mode === "api") useMfg.getState().resetToDemo();
+      if (useJobwork.getState().mode === "api") useJobwork.getState().resetToDemo();
+      if (useHr.getState().mode === "api") useHr.getState().resetToDemo();
       return;
     }
-    if (!salesOn) return;
+    if (!salesOn) {
+      if (useMfg.getState().mode === "api") useMfg.getState().resetToDemo();
+      if (useJobwork.getState().mode === "api") useJobwork.getState().resetToDemo();
+      if (useHr.getState().mode === "api") useHr.getState().resetToDemo();
+      return;
+    }
+    if (!jobworkOn && useJobwork.getState().mode === "api") useJobwork.getState().resetToDemo();
+    if (!hrOn && useHr.getState().mode === "api") useHr.getState().resetToDemo();
     // Sales and purchase both need the "Sales, purchase & inventory" module.
     const load = () => {
       void useSales.getState().loadTenant().catch(() => undefined);
       void loadPurchaseModule().catch(() => undefined);
       void useInventory.getState().loadTenant().catch(() => undefined);
+      void useMfg.getState().loadTenant().catch(() => undefined);
+      if (jobworkOn) void useJobwork.getState().loadTenant().catch(() => undefined);
+      if (hrOn) void useHr.getState().loadTenant().catch(() => undefined);
     };
     load();
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
-  }, [tenantId, salesOn]);
+  }, [tenantId, salesOn, jobworkOn, hrOn]);
 
   // Stock reserved for open sales orders follows those orders.
   React.useEffect(() => {

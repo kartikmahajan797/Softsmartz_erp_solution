@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, CheckCircle2, Copy, MessageCircle, Search } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Copy, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Breadcrumbs } from "@/components/erp/control-panel";
 import { EmpCell } from "@/components/hr/common";
@@ -10,8 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/form";
 import { workCentres } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { isActive, ROSTER_SHIFTS, type RosterShift, SHIFT_MIN, useHr } from "@/lib/store/hr";
-import { cn, formatDate, formatDateTime, TODAY } from "@/lib/utils";
+import { useMfg } from "@/lib/store/manufacturing";
+import { hrToday, isActive, ROSTER_SHIFTS, type RosterShift, SHIFT_MIN, useHr } from "@/lib/store/hr";
+import { cn, formatDate, formatDateTime } from "@/lib/utils";
 
 const DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
@@ -19,16 +20,22 @@ const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00
 export default function RosterPage() {
   const role = useRole();
   const employees = useHr((s) => s.employees);
+  const mfgMode = useMfg((s) => s.mode);
+  const tenantWorkCentres = useMfg((s) => s.wcs);
   const roster = useHr((s) => s.roster);
   const weekStart = useHr((s) => s.weekStart);
   const publishedAt = useHr((s) => s.rosterPublishedAt);
   const cycle = useHr((s) => s.cycleShift);
   const publish = useHr((s) => s.publishRoster);
+  const copyNext = useHr((s) => s.copyRosterToNextWeek);
+  const selectWeek = useHr((s) => s.selectRosterWeek);
   const [wc, setWc] = React.useState("");
   const [q, setQ] = React.useState("");
   const canEdit = role.key === "owner" || role.key === "production";
 
+  const todayDate = hrToday();
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const availableWorkCentres = mfgMode === "api" ? tenantWorkCentres : workCentres;
   const people = employees.filter((e) => isActive(e) && roster[e.id] && (e.department === "Production" || e.department === "Quality" || e.department === "Maintenance"));
   const shown = people.filter((e) => (!wc || e.workCentres.includes(wc)) && (!q || `${e.name} ${e.code} ${e.designation}`.toLowerCase().includes(q.toLowerCase())));
 
@@ -42,9 +49,17 @@ export default function RosterPage() {
   }));
   const gaps = coverage.flatMap((c, d) => (["A", "B", "C"] as const).filter((s) => d < 6 && c[s] < min(s)).map((s) => `${DAY[d]} ${s}`));
 
-  const onCell = (empId: string, d: number) => {
+  const onCell = async (empId: string, d: number) => {
     if (!canEdit) return toast.error("Only the production head or owner can change the roster");
-    cycle(empId, d);
+    try {
+      await cycle(empId, d);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save roster change");
+    }
+  };
+  const changeWeek = async (offset: number) => {
+    const next = addDays(weekStart, offset * 7);
+    await selectWeek(next).catch(() => undefined);
   };
 
   return (
@@ -57,19 +72,27 @@ export default function RosterPage() {
               <h1 className="text-xl font-semibold tracking-tight">Shift roster</h1>
               {publishedAt ? <Badge tone="success">Published {formatDateTime(publishedAt + ":00")}</Badge> : <Badge tone="warning">Draft · not published</Badge>}
             </div>
-            <p className="mt-0.5 text-sm text-ink-3">Week of {formatDate(days[0])} – {formatDate(days[6])} · click a cell to cycle A → B → C → Off</p>
+            <p className="mt-0.5 flex items-center gap-1 text-sm text-ink-3">
+              <Button size="icon-sm" variant="ghost" aria-label="Previous week" onClick={() => void changeWeek(-1)}><ChevronLeft /></Button>
+              Week of {formatDate(days[0])} – {formatDate(days[6])}
+              <Button size="icon-sm" variant="ghost" aria-label="Next week" onClick={() => void changeWeek(1)}><ChevronRight /></Button>
+              · click a cell to cycle A → B → C → Off
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => toast.success("Roster copied to next week", { description: `Week of ${formatDate(addDays(weekStart, 7))} · saved as draft` })}><Copy /> Copy to next week</Button>
+            <Button disabled={!canEdit} onClick={() => {
+              void copyNext().then(() => toast.success("Roster copied to next week", { description: `Week of ${formatDate(addDays(weekStart, 7))} · saved as draft` }))
+                .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not copy roster"));
+            }}><Copy /> Copy to next week</Button>
             <Button
               variant="primary"
               disabled={!canEdit}
               onClick={() => {
-                publish();
-                toast.success(`Roster published to ${people.length} employees`, { description: "WhatsApp template shift_roster_weekly · Hindi and English" });
+                void publish().then(() => toast.success(`Roster published for ${people.length} employees`))
+                  .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not publish roster"));
               }}
             >
-              <MessageCircle /> Publish on WhatsApp
+              Publish roster
             </Button>
           </div>
         </div>
@@ -80,7 +103,7 @@ export default function RosterPage() {
           </div>
           <Select aria-label="Work centre" value={wc} onChange={(e) => setWc(e.target.value)} className="w-56">
             <option value="">All work centres</option>
-            {workCentres.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            {availableWorkCentres.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </Select>
           <div className="ml-auto flex flex-wrap gap-2">
             {(Object.keys(ROSTER_SHIFTS) as RosterShift[]).map((s) => (
@@ -111,10 +134,10 @@ export default function RosterPage() {
               <thead>
                 <tr>
                   <th className="sticky left-0 z-[2] w-[260px] border-b border-line bg-surface-2 px-3 py-2 text-left text-xs font-semibold text-ink-3">Employee</th>
-                  {days.map((d, i) => (
-                    <th key={d} className={cn("border-b border-line bg-surface-2 px-2 py-2 text-center text-xs font-semibold", d === TODAY ? "text-primary-700" : "text-ink-3")}>
+                          {days.map((d, i) => (
+                            <th key={d} className={cn("border-b border-line bg-surface-2 px-2 py-2 text-center text-xs font-semibold", d === todayDate ? "text-primary-700" : "text-ink-3")}>
                       <div>{DAY[i]}</div>
-                      <div className={cn("text-2xs font-normal", d === TODAY && "font-semibold")}>{formatDate(d).slice(0, 6)}{d === TODAY && " · today"}</div>
+                              <div className={cn("text-2xs font-normal", d === todayDate && "font-semibold")}>{formatDate(d).slice(0, 6)}{d === todayDate && " · today"}</div>
                     </th>
                   ))}
                   <th className="border-b border-line bg-surface-2 px-3 py-2 text-right text-xs font-semibold text-ink-3">Days</th>
@@ -129,7 +152,7 @@ export default function RosterPage() {
                         <EmpCell e={e} sub={`${e.designation}${e.type === "contract" ? " · contract" : ""}`} />
                       </td>
                       {row.map((s, d) => (
-                        <td key={d} className={cn("border-b border-line p-1.5 text-center group-hover:bg-surface-2", days[d] === TODAY && "bg-primary-50/40")}>
+                        <td key={d} className={cn("border-b border-line p-1.5 text-center group-hover:bg-surface-2", days[d] === todayDate && "bg-primary-50/40")}>
                           <button
                             onClick={() => onCell(e.id, d)}
                             aria-label={`${e.name}, ${DAY[d]}: ${s === "O" ? "Off" : `Shift ${s}`}. Click to change`}
@@ -170,7 +193,7 @@ export default function RosterPage() {
             </table>
           </div>
         </div>
-        <p className="mt-3 text-xs text-ink-3">Sunday is the weekly off for the plant; coverage is checked Monday to Saturday. Operators see their published shift on the terminal and get a WhatsApp message in their language.</p>
+        <p className="mt-3 text-xs text-ink-3">Sunday is the weekly off for the plant; coverage is checked Monday to Saturday. Publishing saves the roster for this tenant.</p>
       </div>
     </div>
   );

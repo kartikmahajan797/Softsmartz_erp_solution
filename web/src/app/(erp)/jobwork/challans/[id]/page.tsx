@@ -11,10 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { DueChip, MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { company, defaultWarehouse, parties, partyById } from "@/lib/data/masters";
+import { company, defaultWarehouse, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { freeQty, useInventory } from "@/lib/store/inventory";
-import { ALERT_DAYS, type Challan, type ChallanLine, challanState, dueDate, isInterstate, pendingQty, useJobwork } from "@/lib/store/jobwork";
+import { ALERT_DAYS, type Challan, type ChallanLine, challanState, dueDate, pendingQty, useJobwork } from "@/lib/store/jobwork";
+import { usePurchase } from "@/lib/store/purchase";
 import { cn, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
 
 const STEPS = [
@@ -50,20 +51,26 @@ export default function ChallanPage() {
   const c = useJobwork((s) => s.challans.find((x) => x.id === id));
   const items = useInventory((s) => s.items);
   const lots = useInventory((s) => s.lots);
+  const vendors = usePurchase((s) => s.vendors);
   const postMovement = useInventory((s) => s.postMovement);
   const { addChallan, updateChallan, issue, receive, log } = useJobwork.getState();
-  const [d, setD] = React.useState<Draft>(() => (c ? { ...c } : blank()));
+  const [draftEdit, setDraftEdit] = React.useState<Draft | null>(null);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [receiveOpen, setReceiveOpen] = React.useState(false);
-
-  React.useEffect(() => {
-    if (c) setD({ ...c });
-  }, [c]);
+  const [ewayNumberEdit, setEwayNumberEdit] = React.useState<string | null>(null);
+  const [ewayValidTillEdit, setEwayValidTillEdit] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const d = draftEdit ?? (c ? { ...c } : blank());
+  const setD = (next: React.SetStateAction<Draft>) => setDraftEdit((current) =>
+    typeof next === "function" ? next(current ?? (c ? { ...c } : blank())) : next);
+  const ewayNumber = ewayNumberEdit ?? c?.ewayBill?.number ?? "";
+  const ewayValidTill = ewayValidTillEdit ?? c?.ewayBill?.validTill?.slice(0, 16) ?? "";
 
   if (!isNew && !c) return <div className="p-10 text-center text-sm text-ink-3">Challan not found. <Link href="/jobwork/challans" className="text-primary-700 underline">Back</Link></div>;
 
   const editable = isNew || c!.status === "draft";
   const jw = d.jobWorkerId ? partyById(d.jobWorkerId) : undefined;
+  const jobWorkers = vendors.filter((p) => p.type.includes("job_worker"));
   const inter = !!jw && jw.stateCode !== company.stateCode;
   const it = (iid: string) => items.find((i) => i.id === iid)!;
   const st = c ? challanState(c) : null;
@@ -76,63 +83,109 @@ export default function ChallanPage() {
     const e: Record<string, string> = {};
     if (!d.jobWorkerId) e.jw = "Select a job-worker";
     if (!d.process.trim()) e.process = "Describe the process";
-    if (!d.lines.some((l) => l.itemId)) e.lines = "Add at least one line";
+    if (!d.lines.some((l) => l.itemId || l.description?.trim())) e.lines = "Add at least one line";
+    const issueQtyByItem = new Map<string, number>();
     d.lines.forEach((l) => {
-      if (!l.itemId) return;
+      if (!l.itemId && !l.description?.trim()) return;
       if (!(l.qty > 0)) e[`qty-${l.id}`] = "> 0";
-      else if (forIssue && d.goodsClass === "input" && l.qty > available(l.itemId)) e[`qty-${l.id}`] = `Only ${formatNum(available(l.itemId))} available`;
+      else if (forIssue && d.goodsClass === "input" && l.itemId) issueQtyByItem.set(l.itemId, (issueQtyByItem.get(l.itemId) ?? 0) + l.qty);
     });
-    if (forIssue && inter && !d.vehicle.trim()) e.vehicle = "Vehicle number is needed for the e-way bill";
+    issueQtyByItem.forEach((qty, itemId) => {
+      if (qty > available(itemId)) {
+        d.lines.filter((line) => line.itemId === itemId).forEach((line) => {
+          e[`qty-${line.id}`] = `Only ${formatNum(available(itemId))} available in total`;
+        });
+      }
+    });
+    if (forIssue && inter) {
+      if (!d.vehicle.trim()) e.vehicle = "Vehicle number is needed for the e-way bill";
+      if (!/^\d{12}$/.test(ewayNumber.replace(/\s/g, ""))) e.eway = "Enter the 12-digit number from the e-way bill portal or GSP";
+      if (!ewayValidTill || !Number.isFinite(new Date(ewayValidTill).getTime()) || new Date(ewayValidTill).getTime() <= Date.now()) {
+        e.ewayValidTill = "Enter a future validity time";
+      }
+    }
     setErrors(e);
     if (Object.keys(e).length) toast.error("Please fix the highlighted fields");
     return !Object.keys(e).length;
   };
 
-  const save = (forIssue = false) => {
+  const save = async (forIssue = false): Promise<Challan | null> => {
     if (!validate(forIssue)) return null;
-    const clean = { ...d, lines: d.lines.filter((l) => l.itemId).map((l) => ({ ...l, uom: l.description ? l.uom : it(l.itemId).uom })) };
-    if (isNew) {
-      const created = addChallan(clean, role.user);
-      if (!forIssue) {
-        toast.success(`${created.number} saved as draft`);
-        router.replace(`/jobwork/challans/${created.id}`);
+    const clean = {
+      ...d,
+      lines: d.lines.filter((l) => l.itemId || l.description?.trim()).map((l) => ({
+        ...l,
+        uom: l.description ? l.uom : it(l.itemId).uom,
+      })),
+    };
+    try {
+      if (isNew) {
+        const created = await addChallan(clean, role.user);
+        if (!forIssue) {
+          toast.success(`${created.number} saved as draft`);
+          router.replace(`/jobwork/challans/${created.id}`);
+        }
+        return created;
       }
-      return created;
+      const updated = await updateChallan(c!.id, clean);
+      if (!forIssue) toast.success("Changes saved");
+      return updated;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save challan");
+      return null;
     }
-    updateChallan(c!.id, clean);
-    if (!forIssue) toast.success("Changes saved");
-    return { ...c!, ...clean };
   };
 
-  const doIssue = () => {
-    const saved = save(true);
-    if (!saved) return;
-    issue(saved.id, role.user);
-    const jwWh = useInventory.getState().jobWorkerWarehouse(saved.jobWorkerId);
-    saved.lines.forEach((l) => {
-      if (l.description) return;
-      const src = homeWh(it(l.itemId).type);
-      const batch = lots.find((x) => x.itemId === l.itemId && x.warehouseId === src && x.qty > 0)?.batch ?? "—";
-      postMovement({ itemId: l.itemId, warehouseId: src, batch, type: "jw_out", qty: -l.qty, unitCost: l.valuePerUnit, doc: saved.number, by: role.user });
-      postMovement({ itemId: l.itemId, warehouseId: jwWh, batch, type: "jw_out", qty: l.qty, unitCost: l.valuePerUnit, doc: saved.number, by: role.user });
-    });
-    toast.success(`${saved.number} issued`, {
-      description: inter ? "Stock moved to job-worker · e-way bill generated via GSP (inter-state, any value)" : "Stock moved to job-worker warehouse · challan PDF ready",
-    });
-    if (isNew) router.replace(`/jobwork/challans/${saved.id}`);
+  const doIssue = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const saved = await save(true);
+      if (!saved) return;
+      const reference = inter
+        ? { number: ewayNumber.replace(/\s/g, ""), validTill: new Date(ewayValidTill).toISOString() }
+        : undefined;
+      await issue(saved.id, role.user, reference);
+      if (useJobwork.getState().mode === "demo") {
+        const jwWh = useInventory.getState().jobWorkerWarehouse(saved.jobWorkerId);
+        saved.lines.forEach((line) => {
+          if (line.description) return;
+          const src = homeWh(it(line.itemId).type);
+          let remaining = line.qty;
+          const sourceLots = useInventory.getState().lots
+            .filter((lot) => lot.itemId === line.itemId && lot.warehouseId === src && lot.qty > 0)
+            .sort((a, b) => a.receivedOn.localeCompare(b.receivedOn));
+          for (const lot of sourceLots) {
+            if (remaining <= 1e-9) break;
+            const take = Math.min(remaining, lot.qty);
+            remaining -= take;
+            postMovement({ itemId: line.itemId, warehouseId: src, batch: lot.batch, type: "jw_out", qty: -take, unitCost: lot.unitCost, doc: saved.number, by: role.user });
+            postMovement({ itemId: line.itemId, warehouseId: jwWh, batch: lot.batch, type: "jw_out", qty: take, unitCost: lot.unitCost, doc: saved.number, by: role.user });
+          }
+        });
+      }
+      toast.success(`${saved.number} issued`, {
+        description: inter ? "Stock posted to the job-worker warehouse · external e-way bill reference recorded" : "Stock posted to the job-worker warehouse",
+      });
+      if (isNew) router.replace(`/jobwork/challans/${saved.id}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not issue challan");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const actions = editable ? (
     <>
-      <Button variant="primary" onClick={doIssue}><Send /> Issue challan</Button>
-      <Button onClick={() => save()}>Save draft</Button>
+      <Button variant="primary" disabled={busy} onClick={() => void doIssue()}><Send /> Issue challan</Button>
+      <Button disabled={busy} onClick={() => void save()}>Save draft</Button>
       {isNew && <Button variant="ghost" onClick={() => router.push("/jobwork/challans")}>Discard</Button>}
     </>
   ) : (
     <>
       {c!.status !== "closed" && <Button variant="primary" onClick={() => setReceiveOpen(true)}><PackageOpen /> Receive processed goods</Button>}
-      <Button onClick={() => toast.success("Delivery challan PDF generated", { description: "Rule 55 format with job-work declaration [verify with CA]" })}><Printer /> Print challan</Button>
-      <Button variant="ghost" onClick={() => toast.success(`Challan sent on WhatsApp to ${jw?.contact}`)}><MessageCircle /> WhatsApp</Button>
+      <Button onClick={() => toast.info("Delivery challan PDF generation is not connected yet")}><Printer /> Print challan</Button>
+      <Button variant="ghost" onClick={() => toast.info("WhatsApp delivery is not connected yet")}><MessageCircle /> WhatsApp</Button>
     </>
   );
 
@@ -150,7 +203,7 @@ export default function ChallanPage() {
           </Banner>
         ) : undefined
       }
-      chatter={!isNew ? <Chatter activities={c!.activities} onLog={(t) => log(c!.id, role.user, t)} /> : undefined}
+      chatter={!isNew ? <Chatter activities={c!.activities} onLog={(t) => { void log(c!.id, role.user, t).catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not save note")); }} /> : undefined}
     >
       <Sheet>
         <SheetTitle
@@ -166,7 +219,7 @@ export default function ChallanPage() {
               {editable ? (
                 <Select id="jw" aria-invalid={!!errors.jw} value={d.jobWorkerId} onChange={(e) => setD((x) => ({ ...x, jobWorkerId: e.target.value }))}>
                   <option value="">Select job-worker…</option>
-                  {parties.filter((p) => p.type.includes("job_worker")).map((p) => <option key={p.id} value={p.id}>{p.name} · {p.state}</option>)}
+                  {jobWorkers.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.state}</option>)}
                 </Select>
               ) : (
                 <ReadValue><span className="flex items-center gap-2 font-medium">{jw?.name}{jw?.msme && <MsmeBadge />}</span></ReadValue>
@@ -180,7 +233,19 @@ export default function ChallanPage() {
             </Field>
             <Field label="Goods class" htmlFor="gc" hint={d.goodsClass === "capital" ? "Capital goods (dies, jigs, moulds) must return within 3 years" : "Inputs must return within 1 year"}>
               {editable ? (
-                <Select id="gc" value={d.goodsClass} onChange={(e) => setD((x) => ({ ...x, goodsClass: e.target.value as Challan["goodsClass"] }))}>
+                <Select
+                  id="gc"
+                  value={d.goodsClass}
+                  onChange={(e) => setD((x) => ({
+                    ...x,
+                    goodsClass: e.target.value as Challan["goodsClass"],
+                    lines: x.lines.map((line) => ({
+                      ...line,
+                      itemId: "",
+                      description: e.target.value === "capital" ? line.description ?? "" : undefined,
+                    })),
+                  }))}
+                >
                   <option value="input">Inputs (1-year limit)</option>
                   <option value="capital">Capital goods (3-year limit)</option>
                 </Select>
@@ -198,12 +263,22 @@ export default function ChallanPage() {
               {c?.ewayBill ? (
                 <dl className="space-y-1.5">
                   <div className="flex justify-between"><dt className="text-ink-3">EWB no.</dt><dd className="font-mono font-medium">{c.ewayBill.number}</dd></div>
-                  <div className="flex justify-between"><dt className="text-ink-3">Generated</dt><dd>{formatDateTime(c.ewayBill.generatedAt)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-ink-3">Reference recorded</dt><dd>{formatDateTime(c.ewayBill.generatedAt)}</dd></div>
                   <div className="flex justify-between"><dt className="text-ink-3">Valid till</dt><dd>{formatDateTime(c.ewayBill.validTill)}</dd></div>
-                  <div className="pt-1"><Badge tone="success">Generated via GSP</Badge></div>
+                  <div className="pt-1"><Badge tone="success">External reference recorded</Badge></div>
                 </dl>
+              ) : inter && editable ? (
+                <div className="space-y-2">
+                  <p className="text-warning">Inter-state movement requires an e-way bill. Generate it in the government portal or your GSP, then enter its reference here.</p>
+                  <Field label="E-way bill number" required error={errors.eway} htmlFor="eway">
+                    <Input id="eway" value={ewayNumber} aria-invalid={!!errors.eway} onChange={(e) => setEwayNumberEdit(e.target.value)} placeholder="12-digit portal reference" />
+                  </Field>
+                  <Field label="Valid till" required error={errors.ewayValidTill} htmlFor="eway-valid">
+                    <Input id="eway-valid" type="datetime-local" value={ewayValidTill} aria-invalid={!!errors.ewayValidTill} onChange={(e) => setEwayValidTillEdit(e.target.value)} />
+                  </Field>
+                </div>
               ) : inter ? (
-                <p className="text-warning">Mandatory: inter-state job-work movement needs an e-way bill regardless of value (FR-JW-05). It is generated automatically when you issue the challan.</p>
+                <p className="text-warning">Required inter-state e-way bill reference is not recorded.</p>
               ) : jw ? (
                 <p className="text-ink-3">Not required for this intra-state movement below the value threshold.</p>
               ) : (
@@ -251,13 +326,22 @@ export default function ChallanPage() {
                             <tr key={l.id} className="border-b border-line last:border-0">
                               <td className="px-3 py-1.5">
                                 {editable ? (
-                                  <>
-                                    <Select aria-label="Item" value={l.itemId} onChange={(e) => { const ni = it(e.target.value); setLine(l.id, { itemId: e.target.value, valuePerUnit: ni?.avgCost || ni?.standardCost || 0, uom: ni?.uom ?? "nos" }); }}>
-                                      <option value="">Select item…</option>
-                                      {items.filter((i) => i.type === "wip" || i.type === "fg").map((i) => <option key={i.id} value={i.id}>{i.code} — {i.name}</option>)}
-                                    </Select>
-                                    {l.itemId && <p className="mt-0.5 text-2xs text-ink-3">Available in <WarehouseChip id={homeWh(it(l.itemId).type)} />: {formatNum(available(l.itemId))} {item?.uom}</p>}
-                                  </>
+                                  d.goodsClass === "capital" ? (
+                                    <Input
+                                      aria-label="Capital goods description"
+                                      value={l.description ?? ""}
+                                      onChange={(e) => setLine(l.id, { description: e.target.value, itemId: "" })}
+                                      placeholder="Describe the die, jig, mould or tool"
+                                    />
+                                  ) : (
+                                    <>
+                                      <Select aria-label="Item" value={l.itemId} onChange={(e) => { const ni = it(e.target.value); setLine(l.id, { itemId: e.target.value, description: undefined, valuePerUnit: ni?.avgCost || ni?.standardCost || 0, uom: ni?.uom ?? "nos" }); }}>
+                                        <option value="">Select item…</option>
+                                        {items.filter((i) => ["raw", "wip", "fg"].includes(i.type)).map((i) => <option key={i.id} value={i.id}>{i.code} — {i.name}</option>)}
+                                      </Select>
+                                      {l.itemId && <p className="mt-0.5 text-2xs text-ink-3">Available in <WarehouseChip id={homeWh(it(l.itemId).type)} />: {formatNum(available(l.itemId))} {item?.uom}</p>}
+                                    </>
+                                  )
                                 ) : (
                                   <div>
                                     <div className="font-medium">{l.description ?? name(l.itemId)}</div>
@@ -273,7 +357,20 @@ export default function ChallanPage() {
                                   </>
                                 ) : <span className="tabular font-medium">{formatNum(l.qty)} <span className="text-xs font-normal text-ink-3">{l.uom}</span></span>}
                               </td>
-                              {role.seesCost && <td className="tabular px-2 py-1.5 text-right text-ink-2">{formatINR(l.qty * l.valuePerUnit)}</td>}
+                              {role.seesCost && (
+                                <td className="tabular px-2 py-1.5 text-right text-ink-2">
+                                  {editable && l.description ? (
+                                    <Input
+                                      type="number"
+                                      min={0}
+                                      aria-label="Unit value"
+                                      className="text-right"
+                                      value={l.valuePerUnit || ""}
+                                      onChange={(e) => setLine(l.id, { valuePerUnit: Number(e.target.value) })}
+                                    />
+                                  ) : formatINR(l.qty * l.valuePerUnit)}
+                                </td>
+                              )}
                               <td className="tabular px-2 py-1.5 text-right">{formatNum(l.returned)}</td>
                               <td className={cn("tabular px-2 py-1.5 text-right", l.loss > 0 && "text-warning")}>{formatNum(l.loss)}</td>
                               <td className="tabular px-2 py-1.5 text-right text-ink-2">{formatNum(l.scrapReturned)}</td>
@@ -313,8 +410,9 @@ export default function ChallanPage() {
                               <th className="px-3 py-2 text-left font-semibold">Date</th>
                               <th className="px-3 py-2 text-right font-semibold">Returned</th>
                               <th className="px-3 py-2 text-right font-semibold">Loss</th>
+                              <th className="px-3 py-2 text-right font-semibold">Scrap back</th>
                               {role.seesCost && <th className="px-3 py-2 text-right font-semibold">Charges</th>}
-                              <th className="px-3 py-2 text-left font-semibold">Charges bill</th>
+                              <th className="px-3 py-2 text-left font-semibold">Supplier bill no.</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -324,8 +422,9 @@ export default function ChallanPage() {
                                 <td className="px-3 py-2">{formatDate(r.date)}</td>
                                 <td className="tabular px-3 py-2 text-right">{formatNum(r.lines.reduce((a, l) => a + l.returned, 0))}</td>
                                 <td className="tabular px-3 py-2 text-right">{formatNum(r.lines.reduce((a, l) => a + l.loss, 0))}</td>
+                                <td className="tabular px-3 py-2 text-right">{formatNum(r.lines.reduce((a, l) => a + l.scrap, 0))}</td>
                                 {role.seesCost && <td className="tabular px-3 py-2 text-right">{formatINR(r.charges)}</td>}
-                                <td className="px-3 py-2 font-mono text-xs">{r.billNumber}</td>
+                                <td className="px-3 py-2 font-mono text-xs">{r.billNumber || "Not entered"}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -359,24 +458,53 @@ export default function ChallanPage() {
         />
       </Sheet>
 
-      {c && (
+      {c && receiveOpen && (
         <ReceiveDialog
-          open={receiveOpen}
+          open
           onOpenChange={setReceiveOpen}
           challan={c}
-          onSave={(lines, charges) => {
-            const r = receive(c.id, { lines, charges, by: role.user }, role.user);
-            lines.forEach((rl) => {
-              const l = c.lines.find((x) => x.id === rl.lineId)!;
-              if (l.description) return;
-              const jwWh = useInventory.getState().jobWorkerWarehouse(c.jobWorkerId);
-              const batch = lots.find((x) => x.itemId === l.itemId && x.warehouseId === jwWh && x.qty > 0)?.batch ?? "—";
-              const out = rl.returned + rl.loss;
-              if (out) postMovement({ itemId: l.itemId, warehouseId: jwWh, batch, type: "jw_in", qty: -out, unitCost: l.valuePerUnit, doc: r.number, by: role.user });
-              if (rl.returned) postMovement({ itemId: l.itemId, warehouseId: homeWh(it(l.itemId).type), batch, type: "jw_in", qty: rl.returned, unitCost: l.valuePerUnit, doc: r.number, by: role.user });
-            });
-            setReceiveOpen(false);
-            toast.success(`${r.number} posted`, { description: `Stock back in stores · job-work charges bill ${r.billNumber} created${role.seesCost ? ` (${formatINR(charges)})` : ""}` });
+          onSave={(lines, charges, billNumber) => {
+            void (async () => {
+              try {
+                const r = await receive(c.id, { lines, charges, billNumber, by: role.user }, role.user);
+                if (useJobwork.getState().mode === "demo") {
+                  const jwWh = useInventory.getState().jobWorkerWarehouse(c.jobWorkerId);
+                  const scrapWh = useInventory.getState().warehouses.find((warehouse) => warehouse.type === "scrap")?.id;
+                  lines.forEach((receiptLine) => {
+                    const line = c.lines.find((entry) => entry.id === receiptLine.lineId)!;
+                    if (line.description) return;
+                    let remaining = receiptLine.returned + receiptLine.loss + receiptLine.scrap;
+                    let returnRemaining = receiptLine.returned;
+                    let scrapRemaining = receiptLine.scrap;
+                    const jwLots = useInventory.getState().lots
+                      .filter((lot) => lot.itemId === line.itemId && lot.warehouseId === jwWh && lot.qty > 0)
+                      .sort((a, b) => a.receivedOn.localeCompare(b.receivedOn));
+                    for (const lot of jwLots) {
+                      if (remaining <= 1e-9) break;
+                      const take = Math.min(remaining, lot.qty);
+                      remaining -= take;
+                      postMovement({ itemId: line.itemId, warehouseId: jwWh, batch: lot.batch, type: "jw_in", qty: -take, unitCost: lot.unitCost, doc: r.number, by: role.user });
+                      const returned = Math.min(take, returnRemaining);
+                      if (returned) {
+                        postMovement({ itemId: line.itemId, warehouseId: line.sourceWarehouseId ?? homeWh(it(line.itemId).type), batch: lot.batch, type: "jw_in", qty: returned, unitCost: lot.unitCost, doc: r.number, by: role.user });
+                        returnRemaining -= returned;
+                      }
+                      const scrap = Math.min(take - returned, scrapRemaining);
+                      if (scrap && scrapWh) {
+                        postMovement({ itemId: line.itemId, warehouseId: scrapWh, batch: lot.batch, type: "scrap", qty: scrap, unitCost: lot.unitCost, doc: r.number, by: role.user });
+                        scrapRemaining -= scrap;
+                      }
+                    }
+                  });
+                }
+                setReceiveOpen(false);
+                toast.success(`${r.number} posted`, {
+                  description: `Stock return recorded${role.seesCost ? ` · charges ${formatINR(charges)}` : ""}${r.billNumber ? ` · supplier invoice ${r.billNumber}` : ""}. Record the supplier bill separately in Purchase.`,
+                });
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Could not post receipt");
+              }
+            })();
           }}
         />
       )}
@@ -393,32 +521,27 @@ function ReceiveDialog({
   open: boolean;
   onOpenChange: (o: boolean) => void;
   challan: Challan;
-  onSave: (lines: { lineId: string; returned: number; loss: number; scrap: number }[], charges: number) => void;
+  onSave: (lines: { lineId: string; returned: number; loss: number; scrap: number }[], charges: number, billNumber: string) => void;
 }) {
   const role = useRole();
   const name = useItemName();
-  const [rows, setRows] = React.useState<Record<string, { returned: number; loss: number; scrap: number }>>({});
+  const [rows, setRows] = React.useState<Record<string, { returned: number; loss: number; scrap: number }>>(
+    () => Object.fromEntries(challan.lines.map((l) => [l.id, { returned: pendingQty(l), loss: 0, scrap: 0 }])),
+  );
   const [charges, setCharges] = React.useState(0);
+  const [billNumber, setBillNumber] = React.useState("");
   const [err, setErr] = React.useState("");
-
-  React.useEffect(() => {
-    if (open) {
-      setRows(Object.fromEntries(challan.lines.map((l) => [l.id, { returned: pendingQty(l), loss: 0, scrap: 0 }])));
-      setCharges(0);
-      setErr("");
-    }
-  }, [open, challan]);
 
   const submit = () => {
     for (const l of challan.lines) {
       const r = rows[l.id];
       if (!r) continue;
       if (r.returned < 0 || r.loss < 0 || r.scrap < 0) return setErr("Quantities cannot be negative");
-      if (r.returned + r.loss > pendingQty(l)) return setErr(`Returned + loss for ${l.description ?? name(l.itemId)} exceeds pending ${formatNum(pendingQty(l))}`);
+      if (r.returned + r.loss + r.scrap > pendingQty(l)) return setErr(`Returned + loss + scrap for ${l.description ?? name(l.itemId)} exceeds pending ${formatNum(pendingQty(l))}`);
     }
-    if (!Object.values(rows).some((r) => r.returned + r.loss > 0)) return setErr("Enter a returned quantity on at least one line");
+    if (!Object.values(rows).some((r) => r.returned + r.loss + r.scrap > 0)) return setErr("Enter a returned, loss or scrap quantity on at least one line");
     if (charges < 0) return setErr("Charges cannot be negative");
-    onSave(Object.entries(rows).map(([lineId, r]) => ({ lineId, ...r })), charges);
+    onSave(Object.entries(rows).map(([lineId, r]) => ({ lineId, ...r })), charges, billNumber);
   };
 
   return (
@@ -427,7 +550,7 @@ function ReceiveDialog({
       onOpenChange={onOpenChange}
       size="lg"
       title={`Receive against ${challan.number}`}
-      description="Records goods returned, process loss and the job-worker's charges. Charges create a purchase bill."
+      description="Records returned goods, process loss and the job-worker's charges. Enter the supplier invoice reference if available; create the supplier bill separately in Purchase."
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -469,6 +592,9 @@ function ReceiveDialog({
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <Field label="Job-work charges (₹, before GST)" layout="vertical" htmlFor="charges" hint={role.seesCost ? "Added to the processed item's cost" : undefined}>
           <Input id="charges" type="number" min={0} className="text-right" value={charges || ""} onChange={(e) => setCharges(Number(e.target.value))} />
+        </Field>
+        <Field label="Supplier invoice number" layout="vertical" htmlFor="supplier-bill">
+          <Input id="supplier-bill" value={billNumber} onChange={(e) => setBillNumber(e.target.value)} placeholder="Optional external reference" />
         </Field>
         <div className="flex items-end text-xs text-ink-3">
           <AlertTriangle className="mr-1.5 size-3.5 shrink-0" /> Process loss within norms is not a supply; abnormal loss may attract GST [verify with CA].

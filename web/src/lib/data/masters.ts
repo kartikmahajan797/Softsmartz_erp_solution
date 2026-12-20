@@ -222,13 +222,20 @@ export function setRuntimeParties(source: string, list: Party[]) {
 
 const DEMO_COMPANY = { ...company };
 /** Use the signed-in tenant's own name and GST state (decides CGST+SGST vs IGST); null restores the sample company. */
-export function applyTenantCompany(t: { name: string; shortName: string; gstin?: string; state?: string } | null) {
+export function applyTenantCompany(t: { name: string; shortName: string; gstin?: string; state?: string; turnoverBand?: string } | null) {
   if (!t) {
     Object.assign(company, DEMO_COMPANY);
     return;
   }
   const code = t.gstin && /^\d{2}/.test(t.gstin) ? t.gstin.slice(0, 2) : DEMO_COMPANY.stateCode;
-  Object.assign(company, { name: t.name, shortName: t.shortName, gstin: t.gstin ?? "", stateCode: code, state: t.state || stateName(code) });
+  Object.assign(company, {
+    name: t.name,
+    shortName: t.shortName,
+    gstin: t.gstin ?? "",
+    stateCode: code,
+    state: t.state || stateName(code),
+    turnoverBand: t.turnoverBand || DEMO_COMPANY.turnoverBand,
+  });
 }
 
 const UNKNOWN_PARTY: Party = { id: "", code: "—", name: "Unknown party", type: [], gstin: "", state: "", stateCode: "", city: "", contact: "", phone: "", paymentTermsDays: 0, outstanding: 0 };

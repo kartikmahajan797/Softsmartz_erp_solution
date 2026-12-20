@@ -14,13 +14,44 @@ import { company, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type Challan, pendingQty, useJobwork } from "@/lib/store/jobwork";
-import { formatDate, formatINR, formatNum } from "@/lib/utils";
+import { formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
 
-const PERIODS = [
-  { key: "2026-H1", label: "Apr-Sep 2026 (FY 2026-27, H1)", from: "2026-04-01", to: "2026-09-30", due: "25-Oct-2026" },
-  { key: "2025-H2", label: "Oct 2025-Mar 2026 (FY 2025-26, H2)", from: "2025-10-01", to: "2026-03-31", due: "25-Apr-2026" },
-  { key: "2025-H1", label: "Apr-Sep 2025 (FY 2025-26, H1)", from: "2025-04-01", to: "2025-09-30", due: "25-Oct-2025" },
-];
+type ReportPeriod = { key: string; label: string; from: string; to: string; due: string };
+
+function reportPeriods(turnoverBand: string): ReportPeriod[] {
+  const [year, month] = TODAY.split("-").map(Number);
+  const fyStart = month >= 4 ? year : year - 1;
+  const halfYearly = turnoverBand !== "Up to ₹5 Cr";
+  const periods: ReportPeriod[] = [];
+  for (let offset = 0; offset < 5; offset++) {
+    const start = fyStart - offset;
+    if (halfYearly) {
+      periods.push({
+        key: `${start}-H1`,
+        label: `Apr-Sep ${start} · FY ${start}-${String(start + 1).slice(-2)} (H1)`,
+        from: `${start}-04-01`,
+        to: `${start}-09-30`,
+        due: formatDate(`${start}-10-25`),
+      });
+      periods.push({
+        key: `${start}-H2`,
+        label: `Oct ${start}-Mar ${start + 1} · FY ${start}-${String(start + 1).slice(-2)} (H2)`,
+        from: `${start}-10-01`,
+        to: `${start + 1}-03-31`,
+        due: formatDate(`${start + 1}-04-25`),
+      });
+    } else {
+      periods.push({
+        key: `${start}-FY`,
+        label: `Apr ${start}-Mar ${start + 1} · FY ${start}-${String(start + 1).slice(-2)}`,
+        from: `${start}-04-01`,
+        to: `${start + 1}-03-31`,
+        due: formatDate(`${start + 1}-04-25`),
+      });
+    }
+  }
+  return periods.sort((a, b) => b.from.localeCompare(a.from));
+}
 
 const inRange = (d: string, from: string, to: string) => d >= from && d <= to;
 
@@ -29,22 +60,23 @@ export default function Itc04Page() {
   const challans = useJobwork((s) => s.challans);
   const items = useInventory((s) => s.items);
   const name = useItemName();
-  const [period, setPeriod] = React.useState("2026-H1");
-  const p = PERIODS.find((x) => x.key === period)!;
+  const periods = reportPeriods(company.turnoverBand);
+  const [period, setPeriod] = React.useState("");
+  const p = periods.find((x) => x.key === period) ?? periods[0];
   const it = (id: string) => items.find((i) => i.id === id)!;
   const issued = challans.filter((c) => c.status !== "draft");
 
-  const sent = issued.filter((c) => inRange(c.date, p.from, p.to)).flatMap((c) => c.lines.map((l) => ({ c, l })));
+  const sent = issued.filter((c) => inRange(c.date, p?.from ?? "", p?.to ?? "")).flatMap((c) => c.lines.map((l) => ({ c, l })));
   const received = issued.flatMap((c) =>
-    c.receipts.filter((r) => inRange(r.date, p.from, p.to)).flatMap((r) => r.lines.map((rl) => ({ c, r, rl, l: c.lines.find((x) => x.id === rl.lineId)! }))),
+    c.receipts.filter((r) => inRange(r.date, p?.from ?? "", p?.to ?? "")).flatMap((r) => r.lines.map((rl) => ({ c, r, rl, l: c.lines.find((x) => x.id === rl.lineId)! }))),
   );
   // Pending at period end: sent on or before period end, less receipts up to period end.
   const pending = issued
-    .filter((c) => c.date <= p.to)
+    .filter((c) => c.date <= (p?.to ?? ""))
     .flatMap((c) =>
       c.lines.map((l) => {
-        const back = c.receipts.filter((r) => r.date <= p.to).flatMap((r) => r.lines.filter((x) => x.lineId === l.id));
-        const qty = l.qty - back.reduce((a, x) => a + x.returned + x.loss, 0);
+        const back = c.receipts.filter((r) => r.date <= (p?.to ?? "")).flatMap((r) => r.lines.filter((x) => x.lineId === l.id));
+        const qty = l.qty - back.reduce((a, x) => a + x.returned + x.loss + x.scrap, 0);
         return { c, l, qty };
       }),
     )
@@ -52,20 +84,20 @@ export default function Itc04Page() {
   const losses = received.filter((x) => x.rl.loss > 0);
 
   const goodsLabel = (c: Challan, l: Challan["lines"][number]) => l.description ?? name(l.itemId);
-  const hsn = (c: Challan, l: Challan["lines"][number]) => (l.description ? "8207" : it(l.itemId).hsn);
+  const hsn = (c: Challan, l: Challan["lines"][number]) => (l.description ? "8207" : it(l.itemId)?.hsn ?? "");
 
   const exportCsv = () => {
     const rows = [
-      ["Table", "Challan no", "Challan date", "Job-worker GSTIN", "State", "Description", "HSN", "UQC", "Quantity", "Taxable value", "Goods type", "Receipt no", "Receipt date", "Losses"],
-      ...sent.map(({ c, l }) => ["4 - Sent", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), l.qty, (l.qty * l.valuePerUnit).toFixed(2), c.goodsClass === "capital" ? "Capital goods" : "Inputs", "", "", ""]),
-      ...received.map(({ c, r, rl, l }) => ["5A - Received back", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), rl.returned, "", c.goodsClass === "capital" ? "Capital goods" : "Inputs", r.number, r.date, rl.loss]),
+      ["Table", "Challan no", "Challan date", "Job-worker GSTIN", "State", "Description", "HSN", "UQC", "Quantity", "Taxable value", "Goods type", "Receipt no", "Receipt date", "Losses", "Scrap returned"],
+      ...sent.map(({ c, l }) => ["4 - Sent", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), l.qty, (l.qty * l.valuePerUnit).toFixed(2), c.goodsClass === "capital" ? "Capital goods" : "Inputs", "", "", "", ""]),
+      ...received.map(({ c, r, rl, l }) => ["5A - Received back", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), rl.returned, "", c.goodsClass === "capital" ? "Capital goods" : "Inputs", r.number, r.date, rl.loss, rl.scrap]),
     ];
     const blob = new Blob([rows.map((r) => r.map((v) => JSON.stringify(v)).join(",")).join("\n")], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `ITC-04_${company.gstin}_${period}.csv`;
+    a.download = `ITC-04_${company.gstin}_${p?.key ?? "period"}.csv`;
     a.click();
-    toast.success("ITC-04 data exported", { description: `${sent.length + received.length} rows · ${p.label}` });
+    toast.success("ITC-04 data exported", { description: `${sent.length + received.length} rows · ${p?.label ?? "selected period"}` });
   };
 
   const th = "px-3 py-2 text-left text-xs font-semibold text-ink-2";
@@ -76,15 +108,15 @@ export default function Itc04Page() {
       <div className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2.5 sm:px-6">
         <Breadcrumbs items={[{ label: "Job-work", href: "/jobwork/challans" }, { label: "ITC-04 report" }]} />
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Select aria-label="Return period" value={period} onChange={(e) => setPeriod(e.target.value)} className="w-72">
-            {PERIODS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+          <Select aria-label="Return period" value={p?.key ?? ""} onChange={(e) => setPeriod(e.target.value)} className="w-72">
+            {periods.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
           </Select>
           <Button onClick={exportCsv}><Download /> Export CSV</Button>
-          <Button variant="primary" onClick={() => { exportCsv(); toast("Excel workbook in GST offline-tool layout is generated by the reporting service (R1 export job)"); }}><FileSpreadsheet /> Excel for offline tool</Button>
+          <Button variant="primary" onClick={() => { exportCsv(); toast("Excel workbook export is not connected yet; the CSV file has been downloaded."); }}><FileSpreadsheet /> Excel for offline tool</Button>
         </div>
       </div>
       <Banner tone="info" icon={<Info />}>
-        Data for filing only — verify with your CA before upload. Frequency: <b>half-yearly</b> because aggregate turnover is above ₹5 crore ({company.turnoverBand}); annual otherwise (PRD §12). Due date for this period: {p.due} [verify].
+        Data for filing only — verify with your CA before upload. Frequency: <b>{company.turnoverBand === "Up to ₹5 Cr" ? "annual" : "half-yearly"}</b> based on the tenant turnover band ({company.turnoverBand}). Due date for this period: {p?.due ?? "—"} [verify].
       </Banner>
 
       <div className="mx-auto w-full max-w-[1400px] space-y-4 p-3 sm:p-5">
@@ -130,7 +162,7 @@ export default function Itc04Page() {
         <Card title="Table 5A · Goods received back from job-worker" action={<span className="text-xs text-ink-3">{received.length} lines</span>} bodyClassName="p-0">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[860px] text-sm">
-              <thead className="bg-surface-2"><tr className="border-b border-line"><th className={th}>Original challan</th><th className={th}>Sent on</th><th className={th}>Job-worker</th><th className={th}>Receipt</th><th className={th}>Received on</th><th className={th}>Description</th><th className={`${th} text-right`}>Qty back</th><th className={`${th} text-right`}>Loss</th></tr></thead>
+              <thead className="bg-surface-2"><tr className="border-b border-line"><th className={th}>Original challan</th><th className={th}>Sent on</th><th className={th}>Job-worker</th><th className={th}>Receipt</th><th className={th}>Received on</th><th className={th}>Description</th><th className={`${th} text-right`}>Qty back</th><th className={`${th} text-right`}>Loss</th><th className={`${th} text-right`}>Scrap back</th></tr></thead>
               <tbody>
                 {received.map(({ c, r, rl, l }) => (
                   <tr key={c.id + r.id + rl.lineId} className="border-b border-line last:border-0">
@@ -142,9 +174,10 @@ export default function Itc04Page() {
                     <td className={td}>{goodsLabel(c, l)}</td>
                     <td className={`${td} tabular text-right`}>{formatNum(rl.returned)}</td>
                     <td className={`${td} tabular text-right ${rl.loss ? "text-warning" : "text-ink-3"}`}>{formatNum(rl.loss)}</td>
+                    <td className={`${td} tabular text-right`}>{formatNum(rl.scrap)}</td>
                   </tr>
                 ))}
-                {!received.length && <tr><td colSpan={8} className="px-3 py-8 text-center text-ink-3">Nothing received back in this period</td></tr>}
+                {!received.length && <tr><td colSpan={9} className="px-3 py-8 text-center text-ink-3">Nothing received back in this period</td></tr>}
               </tbody>
             </table>
           </div>

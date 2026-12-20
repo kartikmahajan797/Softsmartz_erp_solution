@@ -85,7 +85,7 @@ export interface Notification {
 /** A tenant user signed in through the API, with the modules super admin enabled for the tenant. */
 export interface TenantSession {
   user: { id: string; name: string; email: string; role: RoleKey };
-  tenant: { id: string; name: string; shortName: string; status: string; plan?: string };
+  tenant: { id: string; name: string; shortName: string; status: string; plan?: string; gstin?: string; state?: string; turnoverBand?: string };
   features: string[];
 }
 

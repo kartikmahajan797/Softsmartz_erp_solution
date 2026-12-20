@@ -1,17 +1,67 @@
 "use client";
 
+import { toast } from "sonner";
+import { useRouter } from "next/navigation";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { StatusBadge } from "@/components/ui/badge";
 import { Mono } from "@/components/manufacturing/common";
-import { explodePlan, flatten, type Plan, useMfg } from "@/lib/store/manufacturing";
+import { partyById } from "@/lib/data/masters";
+import { useRole } from "@/lib/store/app";
+import { useSales } from "@/lib/store/sales";
+import { useInventory } from "@/lib/store/inventory";
+import { explodePlan, flatten, ON_ORDER, openPurchaseOrderQuantities, type Plan, useMfg } from "@/lib/store/manufacturing";
+import { usePurchase } from "@/lib/store/purchase";
 import { formatDate, formatNum } from "@/lib/utils";
 
 export default function PlansPage() {
+  const router = useRouter();
   const plans = useMfg((s) => s.plans);
   const boms = useMfg((s) => s.boms);
+  const orders = useSales((s) => s.orders);
+  const purchaseOrders = usePurchase((s) => s.orders);
+  const purchaseMode = usePurchase((s) => s.mode);
+  const inventoryItems = useInventory((s) => s.items);
+  const role = useRole();
 
-  const shortages = (p: Plan) => flatten(explodePlan(p, boms)).filter((n) => n.shortage > 0).length;
+  const openOrders = purchaseMode === "api" ? openPurchaseOrderQuantities(purchaseOrders) : ON_ORDER;
+  const shortages = (p: Plan) => flatten(explodePlan(p, boms, inventoryItems, openOrders)).filter((n) => n.shortage > 0).length;
+  const createPlan = async () => {
+    const planned = new Map<string, number>();
+    plans.forEach((plan) => plan.lines.forEach((line) => {
+      const key = `${line.soId}|${line.itemId}`;
+      planned.set(key, (planned.get(key) ?? 0) + line.qty);
+    }));
+    const lines = orders
+      .filter((order) => ["confirmed", "partially_delivered"].includes(order.status))
+      .flatMap((order) => order.lines.flatMap((line) => {
+        const key = `${order.id}|${line.itemId}`;
+        const remaining = Math.max(0, line.qty - line.delivered - (planned.get(key) ?? 0));
+        if (!line.itemId || remaining <= 0) return [];
+        planned.set(key, (planned.get(key) ?? 0) + remaining);
+        return [{
+          id: `pl_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+          soId: order.id,
+          soNumber: order.number,
+          customer: partyById(order.customerId).name,
+          itemId: line.itemId,
+          qty: remaining,
+          due: order.deliveryDate,
+        }];
+      }));
+    if (!lines.length) {
+      toast("No unplanned, confirmed sales-order demand is available.");
+      return;
+    }
+    let plan: Plan;
+    try {
+      plan = await useMfg.getState().createPlan(lines, role.user);
+    } catch {
+      return;
+    }
+    toast.success("Production plan created", { description: `${lines.length} demand line(s) from confirmed sales orders` });
+    router.push(`/manufacturing/plans/${plan.id}`);
+  };
 
   const columns: Column<Plan>[] = [
     { key: "number", header: "Plan", value: (p) => p.number, cell: (p) => <Mono>{p.number}</Mono> },
@@ -58,6 +108,8 @@ export default function PlansPage() {
       crumbs={[{ label: "Manufacturing", href: "/manufacturing/work-orders" }, { label: "Production plans" }]}
       rows={plans}
       columns={columns}
+      newLabel="Generate from sales orders"
+      onNew={createPlan}
       search={(p) => `${p.number} ${p.lines.map((l) => `${l.soNumber} ${l.customer}`).join(" ")}`}
       placeholder="Search plan, sales order, customer…"
       href={(p) => `/manufacturing/plans/${p.id}`}

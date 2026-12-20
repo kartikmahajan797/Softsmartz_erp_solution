@@ -3,7 +3,10 @@
 import { create } from "zustand";
 import type { Activity } from "@/components/erp/form-view";
 import { operators } from "@/lib/data/masters";
+import { tenantApi } from "@/lib/tenant-sync";
+import { useApp } from "@/lib/store/app";
 import { TODAY } from "@/lib/utils";
+import { toast } from "sonner";
 
 /**
  * People (lean HR) — employee master with labour rate (arch §3 G2, FR-HR-01 P1),
@@ -297,89 +300,370 @@ const seedPayroll: PayrollInput[] = [
 /* ---------------- Store ---------------- */
 
 interface HrState {
+  mode: "demo" | "api";
+  loaded: boolean;
   employees: Employee[];
   /** Regularised / manual attendance records keyed `${empId}|${date}`. */
   overrides: Record<string, AttRecord>;
   weekStart: string;
   roster: Record<string, RosterShift[]>;
   rosterPublishedAt?: string;
+  payrollMonth: string;
   leave: LeaveRequest[];
   leaveUsed: Record<string, Partial<Record<LeaveType, number>>>;
   payroll: PayrollInput[];
   lockedMonths: string[];
-  regularise: (rec: AttRecord, by: string) => void;
-  cycleShift: (empId: string, day: number) => void;
-  publishRoster: () => void;
-  decideLeave: (id: string, status: "approved" | "rejected", by: string, comment?: string) => void;
-  applyLeave: (req: Omit<LeaveRequest, "id" | "number" | "status" | "appliedOn">) => LeaveRequest;
-  updatePayroll: (empId: string, patch: Partial<PayrollInput>) => void;
-  lockMonth: (month: string) => void;
-  logNote: (empId: string, user: string, text: string) => void;
-  updateEmployee: (id: string, patch: Partial<Employee>) => void;
+  loadTenant: (options?: { month?: string; weekStart?: string }) => Promise<void>;
+  resetToDemo: () => void;
+  createEmployee: (employee: Omit<Employee, "id" | "code" | "activities">, user: string) => Promise<Employee>;
+  regularise: (rec: AttRecord, by: string) => Promise<void>;
+  cycleShift: (empId: string, day: number) => Promise<void>;
+  selectRosterWeek: (weekStart: string) => Promise<void>;
+  publishRoster: () => Promise<void>;
+  copyRosterToNextWeek: () => Promise<void>;
+  selectPayrollMonth: (month: string) => Promise<void>;
+  decideLeave: (id: string, status: "approved" | "rejected", by: string, comment?: string) => Promise<void>;
+  applyLeave: (req: Omit<LeaveRequest, "id" | "number" | "status" | "appliedOn">) => Promise<LeaveRequest>;
+  updatePayroll: (empId: string, month: string, patch: Partial<PayrollInput>) => Promise<void>;
+  lockMonth: (month: string) => Promise<void>;
+  logNote: (empId: string, user: string, text: string) => Promise<void>;
+  updateEmployee: (id: string, patch: Partial<Employee>, user?: string) => Promise<void>;
 }
 
 const CYCLE: RosterShift[] = ["A", "B", "C", "O"];
 
-export const useHr = create<HrState>()((set, get) => ({
+const mondayOf = (iso: string) => {
+  const day = new Date(`${iso}T00:00:00Z`).getUTCDay();
+  const offset = (day + 6) % 7;
+  return new Date(Date.parse(`${iso}T00:00:00Z`) - offset * 86_400_000).toISOString().slice(0, 10);
+};
+const currentIsoDay = () => new Date().toISOString().slice(0, 10);
+const weekAfter = (iso: string) => new Date(Date.parse(`${iso}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+const makeActivity = (user: string, kind: Activity["kind"], text: string): Activity =>
+  act(`a${crypto.randomUUID()}`, new Date().toISOString(), user, kind, text);
+
+let tenantGeneration = 0;
+let tenantLoadSequence = 0;
+let loadedTenantId: string | null = null;
+
+const demoState = (): Pick<HrState, "mode" | "loaded" | "employees" | "overrides" | "weekStart" | "roster" | "rosterPublishedAt" | "leave" | "leaveUsed" | "payroll" | "payrollMonth" | "lockedMonths"> => ({
+  mode: "demo",
+  loaded: true,
   employees: seedEmployees,
   overrides: {},
   weekStart: WEEK_START,
   roster: seedRoster(seedEmployees),
+  rosterPublishedAt: undefined,
   leave: seedLeave,
   leaveUsed: seedUsed,
   payroll: seedPayroll,
+  payrollMonth: "2026-09",
   lockedMonths: ["2026-08"],
-  regularise: (rec, by) =>
-    set((s) => ({
-      overrides: { ...s.overrides, [`${rec.empId}|${rec.date}`]: { ...rec, source: "manual" } },
-      employees: s.employees.map((e) =>
-        e.id === rec.empId
-          ? { ...e, activities: [act(`r${Date.now()}`, `${TODAY}T${new Date().toTimeString().slice(0, 8)}`, by, "updated", `Attendance regularised for ${rec.date}: ${rec.status.replace(/_/g, " ")}${rec.note ? ` — ${rec.note}` : ""}`), ...e.activities] }
-          : e,
-      ),
-    })),
-  cycleShift: (empId, day) =>
-    set((s) => {
-      const row = [...(s.roster[empId] ?? Array(7).fill("O"))] as RosterShift[];
-      row[day] = CYCLE[(CYCLE.indexOf(row[day]) + 1) % CYCLE.length];
-      return { roster: { ...s.roster, [empId]: row }, rosterPublishedAt: undefined };
-    }),
-  publishRoster: () => set({ rosterPublishedAt: `${TODAY}T${new Date().toTimeString().slice(0, 5)}` }),
-  decideLeave: (id, status, by, comment) =>
-    set((s) => {
-      const req = s.leave.find((l) => l.id === id);
-      const used = { ...s.leaveUsed };
-      if (req && status === "approved") used[req.empId] = { ...used[req.empId], [req.type]: (used[req.empId]?.[req.type] ?? 0) + req.days };
-      return { leave: s.leave.map((l) => (l.id === id ? { ...l, status, decidedBy: by, comment } : l)), leaveUsed: used };
-    }),
-  applyLeave: (req) => {
-    const n = get().leave.length + 141;
-    const row: LeaveRequest = { ...req, id: `lv${Date.now()}`, number: `LV-2026-${String(n + 4).padStart(4, "0")}`, status: "pending", appliedOn: TODAY };
-    set((s) => ({ leave: [row, ...s.leave] }));
-    return row;
-  },
-  updatePayroll: (empId, patch) =>
-    set((s) => {
-      const exists = s.payroll.some((p) => p.empId === empId);
-      return {
-        payroll: exists ? s.payroll.map((p) => (p.empId === empId ? { ...p, ...patch } : p)) : [...s.payroll, { empId, advance: 0, goodQty: 0, incentive: 0, ...patch }],
+});
+
+export const useHr = create<HrState>()((set, get) => {
+  const payrollSaves = new Map<string, Promise<void>>();
+  const reload = async (options?: { month?: string; weekStart?: string }) => {
+    try {
+      await get().loadTenant(options);
+    } catch (error) {
+      throw error instanceof Error ? error : new Error("Could not reload People data");
+    }
+  };
+  const replaceEmployee = (employee: Employee) =>
+    set((state) => ({
+      employees: state.employees.some((entry) => entry.id === employee.id)
+        ? state.employees.map((entry) => entry.id === employee.id ? employee : entry)
+        : [...state.employees, employee],
+    }));
+
+  return {
+    ...demoState(),
+
+    loadTenant: async (options) => {
+      const tenantId = useApp.getState().session?.tenant.id ?? null;
+      if (!tenantId) {
+        if (get().mode === "api") get().resetToDemo();
+        return;
+      }
+      const tenantChanged = tenantId !== loadedTenantId;
+      if (tenantChanged) {
+        tenantGeneration += 1;
+        loadedTenantId = tenantId;
+      }
+      const generation = tenantGeneration;
+      const request = ++tenantLoadSequence;
+      const month = options?.month ?? currentIsoDay().slice(0, 7);
+      const weekStart = options?.weekStart ?? (get().mode === "api" ? get().weekStart : mondayOf(currentIsoDay()));
+      const monthChanged = get().mode === "api" && get().payrollMonth !== month;
+      if (tenantChanged) payrollSaves.clear();
+      set({
+        mode: "api",
+        loaded: false,
+        ...(tenantChanged ? { employees: [], leave: [], overrides: {}, payroll: [], roster: {} } : {}),
+        ...(!tenantChanged && monthChanged ? { overrides: {}, payroll: [] } : {}),
+      });
+      try {
+        const state = await tenantApi<Pick<HrState, "employees" | "overrides" | "weekStart" | "roster" | "rosterPublishedAt" | "leave" | "leaveUsed" | "payroll" | "lockedMonths">>(
+          "hr",
+          `?month=${encodeURIComponent(month)}&weekStart=${encodeURIComponent(weekStart)}`,
+        );
+        if (generation !== tenantGeneration || request !== tenantLoadSequence) return;
+        set({ mode: "api", loaded: true, payrollMonth: month, ...state });
+      } catch (error) {
+        if (generation !== tenantGeneration || request !== tenantLoadSequence) return;
+        toast.error(error instanceof Error ? error.message : "Could not load tenant People data");
+        throw error;
+      }
+    },
+
+    resetToDemo: () => {
+      tenantGeneration += 1;
+      tenantLoadSequence += 1;
+      payrollSaves.clear();
+      loadedTenantId = useApp.getState().session?.tenant.id ?? null;
+      set(demoState());
+    },
+
+    createEmployee: async (employee, user) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        const created = await tenantApi<Employee>("hr", "/employees", "POST", { employee });
+        if (generation === tenantGeneration) {
+          replaceEmployee(created);
+          set((state) => ({
+            roster: {
+              ...state.roster,
+              [created.id]: Array.from({ length: 7 }, (_, day) => day === 6 ? "O" : created.defaultShift),
+            },
+          }));
+        }
+        return created;
+      }
+      const id = `e${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const n = Math.max(0, ...get().employees.map((entry) => Number(entry.code.replace(/\D/g, "")) || 0)) + 1;
+      const created: Employee = {
+        ...employee,
+        id,
+        code: `EMP-${String(n).padStart(4, "0")}`,
+        activities: [makeActivity(user, "created", "Employee created")],
       };
-    }),
-  lockMonth: (month) => set((s) => ({ lockedMonths: [...new Set([...s.lockedMonths, month])] })),
-  logNote: (empId, user, text) =>
-    set((s) => ({
-      employees: s.employees.map((e) => (e.id === empId ? { ...e, activities: [act(`n${Date.now()}`, `${TODAY}T${new Date().toTimeString().slice(0, 8)}`, user, "note", text), ...e.activities] } : e)),
-    })),
-  updateEmployee: (id, patch) => set((s) => ({ employees: s.employees.map((e) => (e.id === id ? { ...e, ...patch } : e)) })),
-}));
+      set((state) => ({
+        employees: [...state.employees, created],
+        roster: { ...state.roster, [created.id]: Array.from({ length: 7 }, (_, day) => day === 6 ? "O" : created.defaultShift) },
+      }));
+      return created;
+    },
+
+    regularise: async (record, by) => {
+      const value = { ...record, source: "manual" as const };
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        await tenantApi<AttRecord>("hr", `/attendance/${encodeURIComponent(record.empId)}/${record.date}`, "POST", { record: value });
+        if (generation === tenantGeneration) await reload({ month: record.date.slice(0, 7), weekStart: get().weekStart });
+        return;
+      }
+      set((state) => ({
+        overrides: { ...state.overrides, [`${record.empId}|${record.date}`]: value },
+        employees: state.employees.map((employee) => employee.id === record.empId
+          ? { ...employee, activities: [makeActivity(by, "updated", `Attendance regularised for ${record.date}: ${record.status.replace(/_/g, " ")}${record.note ? ` — ${record.note}` : ""}`), ...employee.activities] }
+          : employee),
+      }));
+    },
+
+    cycleShift: async (empId, day) => {
+      const state = get();
+      const row = [...(state.roster[empId] ?? Array(7).fill("O"))] as RosterShift[];
+      row[day] = CYCLE[(CYCLE.indexOf(row[day]) + 1) % CYCLE.length];
+      const roster = { ...state.roster, [empId]: row };
+      if (state.mode === "api") {
+        const generation = tenantGeneration;
+        set({ roster, rosterPublishedAt: undefined });
+        try {
+          const saved = await tenantApi<{ roster: Record<string, RosterShift[]>; publishedAt?: string }>(
+            "hr", `/roster/${state.weekStart}`, "PUT", { roster },
+          );
+          if (generation === tenantGeneration) set({ roster: saved.roster, rosterPublishedAt: saved.publishedAt });
+        } catch (error) {
+          if (generation === tenantGeneration) await reload({ weekStart: state.weekStart });
+          throw error;
+        }
+        return;
+      }
+      set({ roster, rosterPublishedAt: undefined });
+    },
+
+    selectRosterWeek: async (weekStart) => {
+      if (get().mode === "api") {
+        await reload({ month: get().payrollMonth, weekStart });
+      } else {
+        set({ weekStart, rosterPublishedAt: undefined });
+      }
+    },
+
+    publishRoster: async () => {
+      const { mode, weekStart } = get();
+      if (mode === "api") {
+        const generation = tenantGeneration;
+        const saved = await tenantApi<{ roster: Record<string, RosterShift[]>; publishedAt?: string }>("hr", `/roster/${weekStart}/publish`, "POST");
+        if (generation === tenantGeneration) set({ roster: saved.roster, rosterPublishedAt: saved.publishedAt });
+        return;
+      }
+      set({ rosterPublishedAt: `${TODAY}T${new Date().toTimeString().slice(0, 5)}` });
+    },
+
+    copyRosterToNextWeek: async () => {
+      const { mode, weekStart } = get();
+      if (mode === "api") {
+        const generation = tenantGeneration;
+        const next = await tenantApi<{ weekStart: string }>("hr", `/roster/${weekStart}/copy-next`, "POST", { roster: get().roster });
+        if (generation === tenantGeneration) await reload({ weekStart: next.weekStart });
+        return;
+      }
+      const nextWeek = weekAfter(weekStart);
+      set({ weekStart: nextWeek, rosterPublishedAt: undefined });
+    },
+
+    selectPayrollMonth: async (month) => {
+      if (get().mode === "api") {
+        set({ loaded: false, payrollMonth: month, payroll: [], overrides: {} });
+        await reload({ month, weekStart: get().weekStart });
+      } else {
+        set({ payrollMonth: month, payroll: month === "2026-09" ? seedPayroll : [] });
+      }
+    },
+
+    decideLeave: async (id, status, by, comment) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        await tenantApi<LeaveRequest>("hr", `/leave/${encodeURIComponent(id)}/decision`, "POST", { status, comment });
+        if (generation === tenantGeneration) await reload();
+        return;
+      }
+      set((state) => {
+        const request = state.leave.find((entry) => entry.id === id);
+        const used = { ...state.leaveUsed };
+        if (request && status === "approved") {
+          used[request.empId] = { ...used[request.empId], [request.type]: (used[request.empId]?.[request.type] ?? 0) + request.days };
+        }
+        return {
+          leave: state.leave.map((entry) => entry.id === id ? { ...entry, status, decidedBy: by, comment } : entry),
+          leaveUsed: used,
+        };
+      });
+    },
+
+    applyLeave: async (request) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        const created = await tenantApi<LeaveRequest>("hr", "/leave", "POST", { request });
+        if (generation === tenantGeneration) set((state) => ({ leave: [created, ...state.leave] }));
+        return created;
+      }
+      const n = get().leave.length + 141;
+      const row: LeaveRequest = { ...request, id: `lv${Date.now()}`, number: `LV-2026-${String(n + 4).padStart(4, "0")}`, status: "pending", appliedOn: TODAY };
+      set((state) => ({ leave: [row, ...state.leave] }));
+      return row;
+    },
+
+    updatePayroll: async (empId, month, patch) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        const current = get().payrollMonth === month
+          ? get().payroll.find((entry) => entry.empId === empId) ?? { empId, advance: 0, goodQty: 0, incentive: 0 }
+          : { empId, advance: 0, goodQty: 0, incentive: 0 };
+        const value = { ...current, ...patch };
+        if (generation !== tenantGeneration) return;
+        set((state) => ({
+          payrollMonth: month,
+          payroll: state.payroll.some((entry) => entry.empId === empId)
+            ? state.payroll.map((entry) => entry.empId === empId ? value : entry)
+            : [...state.payroll, value],
+        }));
+        const key = `${month}:${empId}`;
+        const previous = payrollSaves.get(key) ?? Promise.resolve();
+        const saving = previous.catch(() => undefined).then(async () => {
+          await tenantApi<PayrollInput>("hr", `/payroll/${month}/${encodeURIComponent(empId)}`, "PUT", {
+            advance: value.advance,
+            goodQty: value.goodQty,
+            incentive: value.incentive,
+          });
+        });
+        payrollSaves.set(key, saving);
+        try {
+          await saving;
+        } catch (error) {
+          if (generation === tenantGeneration) await reload({ month });
+          throw error;
+        } finally {
+          if (payrollSaves.get(key) === saving) payrollSaves.delete(key);
+        }
+        return;
+      }
+      if (get().payrollMonth !== month) {
+        set({ payrollMonth: month, payroll: month === "2026-09" ? seedPayroll : [] });
+      }
+      set((state) => {
+        const exists = state.payroll.some((entry) => entry.empId === empId);
+        return {
+          payroll: exists
+            ? state.payroll.map((entry) => entry.empId === empId ? { ...entry, ...patch } : entry)
+            : [...state.payroll, { empId, advance: 0, goodQty: 0, incentive: 0, ...patch }],
+        };
+      });
+    },
+
+    lockMonth: async (month) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        await tenantApi<unknown>("hr", `/payroll/${month}/lock`, "POST");
+        if (generation !== tenantGeneration) return;
+      }
+      set((state) => ({ lockedMonths: [...new Set([...state.lockedMonths, month])] }));
+    },
+
+    logNote: async (empId, user, text) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        await tenantApi<unknown>("hr", `/employees/${encodeURIComponent(empId)}/notes`, "POST", { text });
+        if (generation === tenantGeneration) await reload();
+        return;
+      }
+      set((state) => ({
+        employees: state.employees.map((employee) => employee.id === empId
+          ? { ...employee, activities: [makeActivity(user, "note", text), ...employee.activities] }
+          : employee),
+      }));
+    },
+
+    updateEmployee: async (id, patch, user) => {
+      if (get().mode === "api") {
+        const generation = tenantGeneration;
+        const saved = await tenantApi<Employee>("hr", `/employees/${encodeURIComponent(id)}`, "PUT", { patch });
+        if (generation === tenantGeneration) replaceEmployee(saved);
+        return;
+      }
+      set((state) => ({
+        employees: state.employees.map((employee) => employee.id === id
+          ? { ...employee, ...patch, ...(user ? { activities: [makeActivity(user, "updated", "Employee record updated"), ...employee.activities] } : {}) }
+          : employee),
+      }));
+    },
+  };
+});
 
 /* ---------------- Selectors ---------------- */
 
 export const empById = (emps: Employee[], id: string) => emps.find((e) => e.id === id);
+export const hrToday = () => useHr.getState().mode === "api" ? currentIsoDay() : TODAY;
 
 export function attendanceFor(e: Employee, date: string, overrides: Record<string, AttRecord>): AttRecord | null {
   const manual = overrides[`${e.id}|${date}`];
   if (manual) return manual;
+  if (useHr.getState().mode === "api") {
+    const leave = useHr.getState().leave.find((entry) => entry.empId === e.id && entry.status === "approved" && entry.from <= date && entry.to >= date);
+    return leave ? { empId: e.id, date, status: "leave", source: "manual", otHours: 0, note: `${leave.type} · ${leave.number}` } : null;
+  }
   const base = baseAttendance(e, date);
   if (!base || base.status === "weekly_off" || base.status === "holiday") return base;
   // Approved leave wins over generated punches.
@@ -387,7 +671,7 @@ export function attendanceFor(e: Employee, date: string, overrides: Record<strin
   return lv ? { empId: e.id, date, status: "leave", source: "manual", otHours: 0, note: `${lv.type} · ${lv.number}` } : base;
 }
 
-export const isActive = (e: Employee) => !e.exitOn || e.exitOn > TODAY;
+export const isActive = (e: Employee) => !e.exitOn || e.exitOn > hrToday();
 
 export function daysInMonth(month: string) {
   const [y, m] = month.split("-").map(Number);

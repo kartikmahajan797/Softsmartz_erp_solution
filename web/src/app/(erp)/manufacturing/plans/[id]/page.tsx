@@ -12,7 +12,9 @@ import { Checkbox, Field, ReadValue } from "@/components/ui/form";
 import { Mono } from "@/components/manufacturing/common";
 import { itemById } from "@/lib/data/masters";
 import { useApp, useRole } from "@/lib/store/app";
-import { activeBomFor, explodePlan, type ExplosionNode, flatten, itemName, useMfg } from "@/lib/store/manufacturing";
+import { activeBomFor, explodePlan, flatten, itemName, ON_ORDER, openPurchaseOrderQuantities, type ExplosionNode, useMfg } from "@/lib/store/manufacturing";
+import { usePurchase } from "@/lib/store/purchase";
+import { useInventory } from "@/lib/store/inventory";
 import { cn, formatDate, formatNum } from "@/lib/utils";
 
 const STEPS = [
@@ -26,13 +28,17 @@ export default function PlanPage() {
   const plan = useMfg((s) => s.plans.find((p) => p.id === id));
   const boms = useMfg((s) => s.boms);
   const wos = useMfg((s) => s.wos);
-  const { createPR, createPlanWOs, planLog } = useMfg.getState();
+  const purchaseOrders = usePurchase((s) => s.orders);
+  const purchaseMode = usePurchase((s) => s.mode);
+  const inventoryItems = useInventory((s) => s.items);
+  const { createPR, createPlanWOs, planLog, completePlan } = useMfg.getState();
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const [collapsed, setCollapsed] = React.useState<string[]>([]);
   const [sel, setSel] = React.useState<string[]>([]);
 
-  const tree = React.useMemo(() => (plan ? explodePlan(plan, boms) : []), [plan, boms]);
+  const openOrders = purchaseMode === "api" ? openPurchaseOrderQuantities(purchaseOrders) : ON_ORDER;
+  const tree = React.useMemo(() => (plan ? explodePlan(plan, boms, inventoryItems, openOrders) : []), [plan, boms, inventoryItems, openOrders]);
   if (!plan) return <div className="p-10 text-center text-sm text-ink-3">Plan not found. <Link className="text-primary-700 underline" href="/manufacturing/plans">Back</Link></div>;
 
   const flat = flatten(tree);
@@ -81,7 +87,7 @@ export default function PlanPage() {
             </Button>
           )}
           {plan.status === "confirmed" && planWos.length > 0 && planWos.every((w) => ["completed", "closed"].includes(w.status)) && (
-            <Button onClick={() => { useMfg.setState((s) => ({ plans: s.plans.map((p) => (p.id === plan.id ? { ...p, status: "completed" } : p)) })); planLog(plan.id, role.user, "status", "Plan completed"); toast.success("Plan marked completed"); }}>
+            <Button onClick={() => { completePlan(plan.id, role.user); toast.success("Plan marked completed"); }}>
               Mark completed
             </Button>
           )}

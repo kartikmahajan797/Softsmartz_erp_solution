@@ -10,9 +10,9 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Sheet as SidePanel, Tip } from "@/components/ui/overlay";
-import { useRole } from "@/lib/store/app";
-import { type Employee, isActive, LEAVE_TYPES, type LeaveRequest, type LeaveType, useHr } from "@/lib/store/hr";
-import { cn, daysBetween, formatDate, TODAY } from "@/lib/utils";
+import { useApp, useRole } from "@/lib/store/app";
+import { hrToday, type Employee, isActive, LEAVE_TYPES, type LeaveRequest, type LeaveType, useHr } from "@/lib/store/hr";
+import { cn, daysBetween, formatDate } from "@/lib/utils";
 
 const STATUS: Record<LeaveRequest["status"], { tone: Tone; label: string }> = {
   pending: { tone: "warning", label: "Pending" },
@@ -23,9 +23,15 @@ const STATUS: Record<LeaveRequest["status"], { tone: Tone; label: string }> = {
 const TYPE_TONE: Record<LeaveType, string> = { CL: "bg-info", SL: "bg-danger", EL: "bg-success", LWP: "bg-neutral" };
 
 const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+const fyLabel = (today: string) => {
+  const [year, month] = today.split("-").map(Number);
+  const start = month >= 4 ? year : year - 1;
+  return `${start}-${String(start + 1).slice(-2)}`;
+};
 
 export default function LeavePage() {
   const role = useRole();
+  const today = hrToday();
   const leave = useHr((s) => s.leave);
   const employees = useHr((s) => s.employees);
   const leaveUsed = useHr((s) => s.leaveUsed);
@@ -36,16 +42,21 @@ export default function LeavePage() {
   const emp = (id: string) => employees.find((e) => e.id === id)!;
   const sel = leave.find((l) => l.id === openId);
 
-  const act = (l: LeaveRequest, status: "approved" | "rejected", note?: string) => {
+  const act = async (l: LeaveRequest, status: "approved" | "rejected", note?: string) => {
     if (!role.approves) return toast.error("Your role cannot approve leave");
-    if (status === "rejected" && !note?.trim()) return toast.error("Add a comment to reject — the employee sees it on WhatsApp");
-    decide(l.id, status, role.user, note?.trim() || undefined);
-    toast.success(`${l.number} ${status}`, { description: `${emp(l.empId).name} notified on WhatsApp` });
+    if (status === "rejected" && !note?.trim()) return toast.error("Add a comment to reject this request");
+    try {
+      await decide(l.id, status, role.user, note?.trim() || undefined);
+      toast.success(`${l.number} ${status}`, { description: "Decision saved to the employee record" });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save leave decision");
+      throw error;
+    }
   };
 
   const onLeaveOn = (d: string) => leave.filter((l) => l.status !== "rejected" && l.from <= d && l.to >= d);
   const pending = leave.filter((l) => l.status === "pending");
-  const next30 = leave.filter((l) => l.status === "approved" && l.to >= TODAY && l.from <= addDays(TODAY, 30));
+  const next30 = leave.filter((l) => l.status === "approved" && l.to >= today && l.from <= addDays(today, 30));
 
   const columns: Column<LeaveRequest>[] = [
     { key: "number", header: "Request", value: (l) => l.number, cell: (l) => <span className="font-mono text-[12.5px] font-medium">{l.number}</span> },
@@ -63,20 +74,20 @@ export default function LeavePage() {
       cell: (l) =>
         l.status === "pending" && role.approves ? (
           <span className="inline-flex gap-1" onClick={(e) => e.stopPropagation()}>
-            <Tip label="Approve"><Button size="icon-sm" variant="ghost" className="text-success hover:bg-success-bg" aria-label={`Approve ${l.number}`} onClick={() => act(l, "approved")}><Check /></Button></Tip>
+            <Tip label="Approve"><Button size="icon-sm" variant="ghost" className="text-success hover:bg-success-bg" aria-label={`Approve ${l.number}`} onClick={() => void act(l, "approved").catch(() => undefined)}><Check /></Button></Tip>
             <Tip label="Reject (needs comment)"><Button size="icon-sm" variant="ghost" className="text-danger hover:bg-danger-bg" aria-label={`Reject ${l.number}`} onClick={() => { setOpenId(l.id); setComment(""); }}><X /></Button></Tip>
           </span>
         ) : null,
     },
   ];
 
-  const strip = Array.from({ length: 21 }, (_, i) => addDays(TODAY, i));
+  const strip = Array.from({ length: 21 }, (_, i) => addDays(today, i));
 
   return (
     <>
       <ListPage
         title="Leave"
-        subtitle="Requests from WhatsApp and the office app; approvals notify the employee and update the roster"
+        subtitle="Leave requests, approvals, balances, and upcoming team availability"
         crumbs={[{ label: "People", href: "/hr/employees" }, { label: "Leave" }]}
         rows={leave}
         columns={columns}
@@ -87,23 +98,28 @@ export default function LeavePage() {
         newLabel="New request"
         stats={[
           { label: "Waiting for approval", value: pending.length, hint: `${pending.reduce((a, l) => a + l.days, 0)} days requested`, tone: "warning", filter: "pending" },
-          { label: "Off today", value: onLeaveOn(TODAY).filter((l) => l.status === "approved").length, hint: formatDate(TODAY), filter: "today" },
+          { label: "Off today", value: onLeaveOn(today).filter((l) => l.status === "approved").length, hint: formatDate(today), filter: "today" },
           { label: "Approved · next 30 days", value: next30.length, hint: `${next30.reduce((a, l) => a + l.days, 0)} person-days`, tone: "success" },
-          { label: "Diwali week clash", value: leave.filter((l) => l.status !== "rejected" && l.from <= "2026-10-24" && l.to >= "2026-10-19").length, hint: "19–24 Oct · plan capacity", tone: "info" },
+          { label: "Team overlap · next 30d", value: leave.filter((l) => l.status !== "rejected" && l.from <= addDays(today, 30) && l.to >= today).length, hint: "Requests in the next 30 days", tone: "info" },
         ]}
         filters={[
           { key: "pending", label: "Pending", group: "s", test: (l) => l.status === "pending" },
           { key: "approved", label: "Approved", group: "s", test: (l) => l.status === "approved" },
           { key: "rejected", label: "Rejected", group: "s", test: (l) => l.status === "rejected" },
-          { key: "today", label: "Covers today", group: "d", test: (l) => l.from <= TODAY && l.to >= TODAY && l.status === "approved" },
-          { key: "upcoming", label: "Upcoming", group: "d", test: (l) => l.from > TODAY },
+          { key: "today", label: "Covers today", group: "d", test: (l) => l.from <= today && l.to >= today && l.status === "approved" },
+          { key: "upcoming", label: "Upcoming", group: "d", test: (l) => l.from > today },
         ]}
         groups={[
           { key: "type", label: "Leave type", by: (l) => LEAVE_TYPES[l.type].label },
           { key: "dept", label: "Department", by: (l) => emp(l.empId).department },
           { key: "status", label: "Status", by: (l) => STATUS[l.status].label },
         ]}
-        bulkActions={role.approves ? [{ label: "Approve", variant: "primary", icon: <Check className="size-3.5" />, run: (rows) => { const p = rows.filter((r) => r.status === "pending"); p.forEach((l) => decide(l.id, "approved", role.user)); toast.success(`${p.length} request${p.length === 1 ? "" : "s"} approved`); } }] : []}
+        bulkActions={role.approves ? [{ label: "Approve", variant: "primary", icon: <Check className="size-3.5" />, run: (rows) => {
+          const pendingRows = rows.filter((r) => r.status === "pending");
+          void Promise.all(pendingRows.map((l) => decide(l.id, "approved", role.user)))
+            .then(() => toast.success(`${pendingRows.length} request${pendingRows.length === 1 ? "" : "s"} approved`))
+            .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not approve leave requests"));
+        } }] : []}
         banner={
           <div className="border-b border-line bg-surface px-4 py-3 sm:px-6">
             <div className="mb-2 flex items-center justify-between">
@@ -118,8 +134,8 @@ export default function LeavePage() {
                 const off = onLeaveOn(d);
                 const sun = new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
                 return (
-                  <div key={d} className={cn("flex w-[58px] shrink-0 flex-col rounded-lg border px-1.5 py-1.5", d === TODAY ? "border-primary-500 bg-primary-50/60" : sun ? "border-line bg-surface-3/60" : "border-line")}>
-                    <div className={cn("text-center text-2xs", d === TODAY ? "font-semibold text-primary-700" : "text-ink-3")}>
+                  <div key={d} className={cn("flex w-[58px] shrink-0 flex-col rounded-lg border px-1.5 py-1.5", d === today ? "border-primary-500 bg-primary-50/60" : sun ? "border-line bg-surface-3/60" : "border-line")}>
+                    <div className={cn("text-center text-2xs", d === today ? "font-semibold text-primary-700" : "text-ink-3")}>
                       {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(`${d}T00:00:00Z`).getUTCDay()]}
                     </div>
                     <div className="text-center text-sm font-semibold">{Number(d.slice(8))}</div>
@@ -147,8 +163,8 @@ export default function LeavePage() {
         footer={
           sel?.status === "pending" && role.approves ? (
             <>
-              <Button variant="danger" onClick={() => { act(sel, "rejected", comment); if (comment.trim()) setOpenId(null); }}><X /> Reject</Button>
-              <Button variant="primary" onClick={() => { act(sel, "approved", comment); setOpenId(null); }}><Check /> Approve</Button>
+              <Button variant="danger" onClick={() => { void act(sel, "rejected", comment).then(() => setOpenId(null)).catch(() => undefined); }}><X /> Reject</Button>
+              <Button variant="primary" onClick={() => { void act(sel, "approved", comment).then(() => setOpenId(null)).catch(() => undefined); }}><Check /> Approve</Button>
             </>
           ) : undefined
         }
@@ -185,7 +201,7 @@ export default function LeavePage() {
 function Balances({ e, used, highlight }: { e: Employee; used: Partial<Record<LeaveType, number>>; highlight: LeaveType }) {
   return (
     <div>
-      <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3 uppercase">Balance · FY 2026-27</div>
+      <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3 uppercase">Balance · FY {fyLabel(hrToday())}</div>
       <div className="grid grid-cols-3 gap-2">
         {(["CL", "SL", "EL"] as LeaveType[]).map((t) => {
           const q = LEAVE_TYPES[t].quota;
@@ -222,26 +238,37 @@ function Clash({ l, others, emp }: { l: LeaveRequest; others: (d: string) => Lea
 
 function NewLeaveDialog({ open, onOpenChange, employees }: { open: boolean; onOpenChange: (o: boolean) => void; employees: Employee[] }) {
   const apply = useHr((s) => s.applyLeave);
-  const [f, setF] = React.useState({ empId: employees[0]?.id ?? "", type: "CL" as LeaveType, from: addDays(TODAY, 3), to: addDays(TODAY, 3), reason: "" });
+  const tenantSession = useApp((s) => !!s.session);
+  const today = tenantSession ? new Date().toISOString().slice(0, 10) : hrToday();
+  const [f, setF] = React.useState(() => ({ empId: "", type: "CL" as LeaveType, from: addDays(today, 3), to: addDays(today, 3), reason: "" }));
   const [err, setErr] = React.useState<Record<string, string>>({});
   const days = Math.max(0, daysBetween(f.from, f.to) + 1);
+  const selectedEmpId = employees.some((employee) => employee.id === f.empId) ? f.empId : employees[0]?.id ?? "";
 
-  const submit = () => {
+  const submit = async () => {
     const e: Record<string, string> = {};
+    if (!selectedEmpId) e.empId = "Select an employee";
     if (f.to < f.from) e.to = "End date is before start date";
     if (f.reason.trim().length < 4) e.reason = "Add a short reason";
     setErr(e);
     if (Object.keys(e).length) return;
-    const r = apply({ empId: f.empId, type: f.type, from: f.from, to: f.to, days, reason: f.reason.trim() });
-    toast.success(`${r.number} submitted`, { description: "Sent to the production head for approval" });
-    onOpenChange(false);
+    try {
+      const r = await apply({ empId: selectedEmpId, type: f.type, from: f.from, to: f.to, days, reason: f.reason.trim() });
+      toast.success(`${r.number} submitted`, { description: "Request saved for approval" });
+      onOpenChange(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not submit leave request");
+    }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="New leave request" description="On behalf of an employee (operators can also apply on WhatsApp)." footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" onClick={submit}>Submit request</Button></>}>
+    <Dialog open={open} onOpenChange={onOpenChange} title="New leave request" description="Submit a request on behalf of an employee." footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" onClick={() => void submit()}>Submit request</Button></>}>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field layout="vertical" label="Employee" htmlFor="nl-e" className="sm:col-span-2">
-          <Select id="nl-e" value={f.empId} onChange={(e) => setF((x) => ({ ...x, empId: e.target.value }))}>{employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.code}</option>)}</Select>
+        <Field layout="vertical" label="Employee" error={err.empId} htmlFor="nl-e" className="sm:col-span-2">
+          <Select id="nl-e" value={selectedEmpId} onChange={(e) => setF((x) => ({ ...x, empId: e.target.value }))}>
+            {!employees.length && <option value="">No employees available</option>}
+            {employees.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.code}</option>)}
+          </Select>
         </Field>
         <Field layout="vertical" label="Leave type" htmlFor="nl-t" className="sm:col-span-2">
           <Select id="nl-t" value={f.type} onChange={(e) => setF((x) => ({ ...x, type: e.target.value as LeaveType }))}>{(Object.keys(LEAVE_TYPES) as LeaveType[]).map((t) => <option key={t} value={t}>{LEAVE_TYPES[t].label} ({t})</option>)}</Select>

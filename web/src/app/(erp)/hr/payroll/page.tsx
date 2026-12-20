@@ -14,10 +14,12 @@ import { useRole } from "@/lib/store/app";
 import { daysInMonth, type Employee, monthSummary, type PayrollInput, useHr } from "@/lib/store/hr";
 import { cn, formatINR, formatLakh, formatNum } from "@/lib/utils";
 
-const MONTHS = [
-  { key: "2026-09", label: "September 2026" },
-  { key: "2026-08", label: "August 2026" },
-];
+const previousMonth = (month: string) => {
+  const [year, value] = month.split("-").map(Number);
+  return value === 1 ? `${year - 1}-12` : `${year}-${String(value - 1).padStart(2, "0")}`;
+};
+const monthLabel = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+const demoMonth = "2026-09";
 
 const BASIS = { monthly: "Monthly", daily: "Daily wage", piece_rate: "Piece rate" } as const;
 
@@ -43,14 +45,20 @@ export default function PayrollPage() {
   const overrides = useHr((s) => s.overrides);
   const payroll = useHr((s) => s.payroll);
   const locked = useHr((s) => s.lockedMonths);
+  const mode = useHr((s) => s.mode);
+  const loaded = useHr((s) => s.loaded);
   const updatePayroll = useHr((s) => s.updatePayroll);
   const lockMonth = useHr((s) => s.lockMonth);
-  const [month, setMonth] = React.useState("2026-09");
+  const selectPayrollMonth = useHr((s) => s.selectPayrollMonth);
+  const currentMonth = mode === "api" ? new Date().toISOString().slice(0, 7) : demoMonth;
+  const months = React.useMemo(() => [currentMonth, previousMonth(currentMonth)].map((key) => ({ key, label: monthLabel(key) })), [currentMonth]);
+  const [selectedMonth, setSelectedMonth] = React.useState(demoMonth);
+  const month = mode === "api" && !months.some((entry) => entry.key === selectedMonth) ? currentMonth : selectedMonth;
   const [q, setQ] = React.useState("");
   const [confirm, setConfirm] = React.useState(false);
   const isLocked = locked.includes(month);
-  const cost = role.seesCost;
-  const canEdit = cost && !isLocked && (role.key === "owner" || role.key === "accountant");
+  const cost = role.key === "owner" || role.key === "accountant";
+  const canEdit = loaded && cost && !isLocked && (role.key === "owner" || role.key === "accountant");
 
   const rows: Row[] = employees
     .filter((e) => e.joinedOn <= `${month}-${daysInMonth(month)}` && (!e.exitOn || e.exitOn >= `${month}-01`))
@@ -76,7 +84,10 @@ export default function PayrollPage() {
         value={r.input[k] || ""}
         placeholder="0"
         onClick={(e) => e.stopPropagation()}
-        onChange={(e) => updatePayroll(r.e.id, { [k]: Math.max(0, Number(e.target.value) || 0) })}
+        onChange={(e) => {
+          void updatePayroll(r.e.id, month, { [k]: Math.max(0, Number(e.target.value) || 0) })
+            .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not save payroll input"));
+        }}
         className="h-7 w-24 text-right"
       />
     ) : k === "goodQty" ? (
@@ -118,14 +129,18 @@ export default function PayrollPage() {
             <p className="mt-0.5 max-w-2xl text-sm text-ink-3">Paid days, overtime and piece-rate output for the month — salary, PF/ESIC and TDS are computed by your payroll provider or Tally.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Select aria-label="Month" value={month} onChange={(e) => setMonth(e.target.value)} className="w-48">
-              {MONTHS.map((m) => <option key={m.key} value={m.key}>{m.label}{locked.includes(m.key) ? " · locked" : ""}</option>)}
+            <Select aria-label="Month" value={month} onChange={(e) => {
+              const next = e.target.value;
+              setSelectedMonth(next);
+              void selectPayrollMonth(next).catch(() => undefined);
+            }} className="w-48">
+              {months.map((m) => <option key={m.key} value={m.key}>{m.label}{locked.includes(m.key) ? " · locked" : ""}</option>)}
             </Select>
             <Menu>
               <MenuTrigger asChild><Button><Download /> Export</Button></MenuTrigger>
               <MenuContent>
                 <MenuItem icon={<Download />} onSelect={exportCsv}>Excel / CSV for payroll provider</MenuItem>
-                <MenuItem icon={<FileCode2 />} disabled={!cost} onSelect={() => toast.success("Tally payroll vouchers exported", { description: `Attendance and salary journal · ${MONTHS.find((m) => m.key === month)?.label}` })}>Tally XML (attendance vouchers)</MenuItem>
+                <MenuItem icon={<FileCode2 />} disabled> Tally XML (not configured)</MenuItem>
               </MenuContent>
             </Menu>
             <Button variant="primary" disabled={isLocked || !(role.key === "owner" || role.key === "accountant")} onClick={() => setConfirm(true)}>
@@ -136,9 +151,9 @@ export default function PayrollPage() {
       </div>
 
       {isLocked ? (
-        <Banner tone="info" icon={<Lock />}>Inputs for {MONTHS.find((m) => m.key === month)?.label} are locked and sent. Late corrections go into next month as arrears.</Banner>
+        <Banner tone="info" icon={<Lock />}>Inputs for {monthLabel(month)} are locked. Late corrections should be recorded as arrears in the next month.</Banner>
       ) : (
-        <Banner tone="warning" icon={<LockOpen />}>Draft — attendance regularisations still change these numbers. Lock the month after the 3rd so the payroll provider gets final inputs.</Banner>
+        <Banner tone="warning" icon={<LockOpen />}>Draft — attendance records still change these numbers. Lock after review, then export the CSV for your payroll provider.</Banner>
       )}
 
       <div className="flex flex-1 flex-col gap-4 p-3 sm:p-5">
@@ -166,13 +181,18 @@ export default function PayrollPage() {
       <Dialog
         open={confirm}
         onOpenChange={setConfirm}
-        title={`Lock ${MONTHS.find((m) => m.key === month)?.label}?`}
+        title={`Lock ${monthLabel(month)}?`}
         description="Locked inputs cannot be edited. Attendance changes after locking are carried to next month as arrears."
         size="sm"
         footer={
           <>
             <Button onClick={() => setConfirm(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => { lockMonth(month); setConfirm(false); toast.success("Month locked", { description: "Recorded in the audit log · export sent to the payroll provider" }); }}><Lock /> Lock month</Button>
+            <Button variant="primary" onClick={() => {
+              void lockMonth(month).then(() => {
+                setConfirm(false);
+                toast.success("Month locked", { description: "Payroll inputs are now read-only; export the CSV for your provider." });
+              }).catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Could not lock payroll month"));
+            }}><Lock /> Lock month</Button>
           </>
         }
       >

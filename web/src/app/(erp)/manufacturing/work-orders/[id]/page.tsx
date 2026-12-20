@@ -62,7 +62,7 @@ export default function WorkOrderPage() {
     return rem > 0 && itemById(r.line.itemId).onHand < rem && r.line.issueMethod === "manual";
   });
   const isLate = ["released", "in_progress"].includes(wo.status) && daysBetween(TODAY, wo.plannedEnd) < 0;
-  const cost = woCosting(wo, boms, allJcs);
+  const cost = woCosting(wo, boms, allJcs, wcs);
   const woScrap = scrap.filter((s) => s.woId === wo.id);
   const canAct = role.key === "owner" || role.key === "production" || role.key === "store";
 
@@ -90,7 +90,7 @@ export default function WorkOrderPage() {
       )}
       {wo.status === "in_progress" && (
         <Button
-          disabled={wo.produced === 0}
+          disabled={wo.produced + wo.rejected < wo.qty}
           onClick={() => {
             setWoStatus(wo.id, "completed", role.user, `Completed · ${formatNum(wo.produced)} good, ${formatNum(wo.rejected)} rejected`);
             toast.success("Work order completed", { description: "Close it to freeze cost and post variance" });
@@ -462,8 +462,10 @@ function IssueDialog({ open, onClose, wo }: { open: boolean; onClose: () => void
     if (over) return setErr(`${itemById(over[0]).code}: only ${formatNum(freeQty(lotsNow, over[0], from))} ${itemById(over[0]).uom} in ${whById(from).name}. Negative stock is blocked for office documents.`);
     if (Object.values(qty).some((q) => q < 0)) return setErr("Quantities cannot be negative");
     if (!Object.values(qty).some((q) => q > 0)) return setErr("Enter a quantity on at least one line");
-    useMfg.getState().issueMaterials(wo.id, qty, role.user);
-    Object.entries(qty).forEach(([i, q]) => useInventory.getState().dispatch(i, q, wo.number, role.user, from, "issue"));
+    useMfg.getState().issueMaterials(wo.id, qty, role.user, from);
+    if (useMfg.getState().mode !== "api") {
+      Object.entries(qty).forEach(([i, q]) => useInventory.getState().dispatch(i, q, wo.number, role.user, from, "issue"));
+    }
     toast.success("Materials issued", { description: `Stock moved from ${whById(from).name} to WIP` });
     onClose();
   };
@@ -541,8 +543,8 @@ function ReportDialog({ open, onClose, wo }: { open: boolean; onClose: () => voi
     if (good + reject === 0) return setErr("Enter good or rejected quantity");
     if (good > remaining * 1.01) return setErr(`Good quantity exceeds the remaining ${formatNum(remaining)} (+1% tolerance)`);
     if (reject > 0 && !reason) return setErr("Select a reject reason");
-    useMfg.getState().reportProduction(wo.id, good, reject, reasonCodes.find((r) => r.code === reason)?.name ?? "", role.user);
-    if (reject > 0) {
+    useMfg.getState().reportProduction(wo.id, good, reject, reasonCodes.find((r) => r.code === reason)?.name ?? "", role.user, defaultWarehouse("dispatch"));
+    if (reject > 0 && useMfg.getState().mode !== "api") {
       useMfg.getState().addScrap({ date: TODAY, type: "scrap", woId: wo.id, itemId: wo.itemId, qty: reject, reason, wcId: "wc7", note: "Reported from work order" });
     }
     toast.success(`Reported ${good} good${reject ? `, ${reject} rejected` : ""}`, { description: "Backflush posted · stock and cost updated" });

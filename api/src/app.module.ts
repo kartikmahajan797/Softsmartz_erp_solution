@@ -10,11 +10,14 @@ import { TenantAuthController } from "./tenant-auth.controller";
 import { TenantSalesController } from "./tenant-sales.controller";
 import { TenantPurchaseController } from "./tenant-purchase.controller";
 import { TenantInventoryController } from "./tenant-inventory.controller";
+import { TenantManufacturingController } from "./tenant-manufacturing.controller";
+import { TenantJobworkController } from "./tenant-jobwork.controller";
+import { TenantHrController } from "./tenant-hr.controller";
 import { PlatformTenantsController } from "./platform-tenants.controller";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 5 }])],
-  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController, TenantSalesController, TenantPurchaseController, TenantInventoryController],
+  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController, TenantSalesController, TenantPurchaseController, TenantInventoryController, TenantManufacturingController, TenantJobworkController, TenantHrController],
   providers: [Database, AuthService],
 })
 export class AppModule {}

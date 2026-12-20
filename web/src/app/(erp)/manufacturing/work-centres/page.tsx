@@ -1,13 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, LayoutGrid, List, Power, User, Wrench } from "lucide-react";
+import { AlertTriangle, LayoutGrid, List, Plus, Power, User, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { ControlPanel } from "@/components/erp/control-panel";
 import { DataTable, type Column } from "@/components/erp/data-table";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, Select, Textarea } from "@/components/ui/form";
+import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Tip } from "@/components/ui/overlay";
 import { Progress } from "@/components/manufacturing/common";
 import type { WorkCentre } from "@/lib/data/masters";
@@ -27,6 +27,8 @@ export default function WorkCentresPage() {
   const [q, setQ] = React.useState("");
   const [active, setActive] = React.useState<string[]>([]);
   const [down, setDown] = React.useState<WorkCentre | null>(null);
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [draft, setDraft] = React.useState({ code: "", name: "", nameHi: "", type: "", labourRate: "0", overheadRate: "0" });
   const [reason, setReason] = React.useState(DOWN_REASONS[0]);
   const [note, setNote] = React.useState("");
 
@@ -79,6 +81,7 @@ export default function WorkCentresPage() {
         onToggleFilter={(k) => setActive((a) => (a.includes(k) ? a.filter((x) => x !== k) : [...a, k]))}
         actions={
           <div className="flex items-center gap-2">
+            <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}><Plus /> Add work centre</Button>
             <div className="flex rounded-md border border-line-strong p-0.5 shadow-xs" role="group" aria-label="View">
               <Tip label="Status board">
                 <button aria-pressed={view === "board"} onClick={() => setView("board")} className={cn("flex size-6 items-center justify-center rounded", view === "board" ? "bg-primary-600 text-white" : "text-ink-3 hover:bg-surface-3")}>
@@ -205,6 +208,60 @@ export default function WorkCentresPage() {
           <Field label="Note" layout="vertical" htmlFor="note">
             <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. maintenance called, ETA 2 hours" />
           </Field>
+        </div>
+      </Dialog>
+      <Dialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        title="Add work centre"
+        description="Set up a machine or production line for BOM routing."
+        size="sm"
+        footer={
+          <>
+            <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              disabled={!draft.code.trim() || !draft.name.trim() || !draft.type.trim() || Number(draft.labourRate) < 0 || Number(draft.overheadRate) < 0}
+              onClick={() => {
+                const workCentre = useMfg.getState().createWorkCentre({
+                  code: draft.code.trim(),
+                  name: draft.name.trim(),
+                  nameHi: draft.nameHi.trim() || draft.name.trim(),
+                  type: draft.type.trim(),
+                  labourRate: Number(draft.labourRate),
+                  overheadRate: Number(draft.overheadRate),
+                });
+                toast.success(`${workCentre.code} added`);
+                setDraft({ code: "", name: "", nameHi: "", type: "", labourRate: "0", overheadRate: "0" });
+                setCreateOpen(false);
+              }}
+            >
+              Save work centre
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Code" layout="vertical" required>
+            <Input value={draft.code} onChange={(event) => setDraft((value) => ({ ...value, code: event.target.value }))} placeholder="e.g. CNC-01" />
+          </Field>
+          <Field label="Name" layout="vertical" required>
+            <Input value={draft.name} onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} placeholder="e.g. CNC Lathe 01" />
+          </Field>
+          <Field label="Name in Hindi" layout="vertical">
+            <Input value={draft.nameHi} onChange={(event) => setDraft((value) => ({ ...value, nameHi: event.target.value }))} />
+          </Field>
+          <Field label="Process type" layout="vertical" required>
+            <Input value={draft.type} onChange={(event) => setDraft((value) => ({ ...value, type: event.target.value }))} placeholder="e.g. Turning" />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Labour rate / hour" layout="vertical">
+              <Input type="number" min={0} step="0.01" value={draft.labourRate} onChange={(event) => setDraft((value) => ({ ...value, labourRate: event.target.value }))} />
+            </Field>
+            <Field label="Overhead rate / hour" layout="vertical">
+              <Input type="number" min={0} step="0.01" value={draft.overheadRate} onChange={(event) => setDraft((value) => ({ ...value, overheadRate: event.target.value }))} />
+            </Field>
+          </div>
         </div>
       </Dialog>
     </div>

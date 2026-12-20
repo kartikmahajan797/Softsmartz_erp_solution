@@ -1,8 +1,13 @@
 "use client";
 
 import { create } from "zustand";
+import { toast } from "sonner";
 import type { Activity } from "@/components/erp/form-view";
-import { itemById, items, operators, workCentres as wcSeed, type WorkCentre } from "@/lib/data/masters";
+import { itemById, items, operators, workCentres as wcSeed, type Item, type WorkCentre } from "@/lib/data/masters";
+import { tenantApi } from "@/lib/tenant-sync";
+import { useInventory } from "@/lib/store/inventory";
+import { usePurchase } from "@/lib/store/purchase";
+import { useApp } from "@/lib/store/app";
 import { TODAY } from "@/lib/utils";
 
 /* ============================ Types ============================ */
@@ -294,12 +299,12 @@ export interface CostBreakup {
 }
 
 /** Standard cost per unit, rolled up recursively through sub-assembly BOMs. */
-export function stdCost(bom: Bom, boms: Bom[], depth = 0): CostBreakup {
+export function stdCost(bom: Bom, boms: Bom[], depth = 0, wcs: WorkCentre[] = wcSeed): CostBreakup {
   let material = 0;
   let scrap = 0;
   bom.lines.forEach((l) => {
     const sub = depth < 4 ? activeBomFor(l.itemId, boms) : undefined;
-    const unit = sub ? stdCost(sub, boms, depth + 1).total : itemById(l.itemId).standardCost;
+    const unit = sub ? stdCost(sub, boms, depth + 1, wcs).total : itemById(l.itemId).standardCost;
     material += l.qty * unit;
     scrap += l.qty * (l.scrapPct / 100) * unit;
   });
@@ -311,7 +316,8 @@ export function stdCost(bom: Bom, boms: Bom[], depth = 0): CostBreakup {
       jobwork += 6.5; // plating charge per piece
       return;
     }
-    const wc = wcSeed.find((w) => w.id === r.wcId)!;
+    const wc = wcs.find((w) => w.id === r.wcId);
+    if (!wc) return;
     const hrs = (r.setupMin / LOT + r.runMin) / 60;
     labour += hrs * wc.labourRate;
     overhead += hrs * wc.overheadRate;
@@ -341,10 +347,22 @@ export interface ExplosionNode {
  * then open purchase orders; manufactured components explode for their net make quantity.
  * Free stock is allocated across the whole plan in order, so the same component is not double-counted.
  */
-export function explodePlan(plan: Plan, boms: Bom[]): ExplosionNode[] {
+export function openPurchaseOrderQuantities(
+  orders: { status: string; lines: { itemId: string; qty: number; received: number }[] }[],
+) {
+  const quantities: Record<string, number> = {};
+  orders.filter((order) => ["approved", "partially_received"].includes(order.status)).forEach((order) => {
+    order.lines.forEach((line) => {
+      quantities[line.itemId] = (quantities[line.itemId] ?? 0) + Math.max(0, line.qty - line.received);
+    });
+  });
+  return quantities;
+}
+
+export function explodePlan(plan: Plan, boms: Bom[], stockItems: Item[] = items, openOrders: Record<string, number> = ON_ORDER): ExplosionNode[] {
   const free: Record<string, number> = {};
-  const ord: Record<string, number> = { ...ON_ORDER };
-  items.forEach((i) => (free[i.id] = Math.max(0, i.onHand - i.reserved)));
+  const ord: Record<string, number> = { ...openOrders };
+  stockItems.forEach((i) => (free[i.id] = Math.max(0, i.onHand - i.reserved)));
 
   const node = (itemId: string, rawRequired: number, level: number, key: string, isTop: boolean): ExplosionNode => {
     const unit = itemById(itemId).uom;
@@ -374,9 +392,9 @@ export function woRequired(wo: WorkOrder, bom: Bom) {
 }
 
 /** Standard vs actual cost of a work order (arch §12.3). */
-export function woCosting(wo: WorkOrder, boms: Bom[], jcs: JobCard[]) {
+export function woCosting(wo: WorkOrder, boms: Bom[], jcs: JobCard[], wcs: WorkCentre[] = wcSeed) {
   const bom = boms.find((b) => b.id === wo.bomId)!;
-  const std = stdCost(bom, boms);
+  const std = stdCost(bom, boms, 0, wcs);
   const basis = Math.max(wo.produced, 0);
   const standard: CostBreakup = {
     material: std.material * basis,
@@ -390,13 +408,13 @@ export function woCosting(wo: WorkOrder, boms: Bom[], jcs: JobCard[]) {
   let material = 0;
   Object.entries(wo.issued).forEach(([itemId, q]) => {
     const sub = activeBomFor(itemId, boms);
-    const unit = sub ? stdCost(sub, boms).total * 1.02 : itemById(itemId).avgCost || itemById(itemId).standardCost;
+    const unit = sub ? stdCost(sub, boms, 0, wcs).total * 1.02 : itemById(itemId).avgCost || itemById(itemId).standardCost;
     material += q * unit;
   });
   let labour = 0;
   let overhead = 0;
   jcs.filter((j) => j.woId === wo.id).forEach((j) => {
-    const wc = wcSeed.find((w) => w.id === j.wcId);
+    const wc = wcs.find((w) => w.id === j.wcId);
     if (!wc) return;
     labour += (j.actualMin / 60) * wc.labourRate;
     overhead += (j.actualMin / 60) * wc.overheadRate;
@@ -601,6 +619,8 @@ const seedExceptions: SyncException[] = [
 /* ============================ Store ============================ */
 
 interface MfgState {
+  mode: "demo" | "api";
+  loaded: boolean;
   boms: Bom[];
   wos: WorkOrder[];
   jcs: JobCard[];
@@ -613,18 +633,26 @@ interface MfgState {
   nextPr: number;
   nextScrap: number;
   nextPlan: number;
+  loadTenant: () => Promise<void>;
+  resetToDemo: () => void;
 
   woLog: (id: string, user: string, kind: Activity["kind"], text: string) => void;
   setWoStatus: (id: string, status: WOStatus, user: string, text: string) => void;
   releaseWo: (id: string, user: string) => void;
-  issueMaterials: (id: string, qty: Record<string, number>, user: string) => void;
-  reportProduction: (id: string, good: number, reject: number, reason: string, user: string) => void;
+  issueMaterials: (id: string, qty: Record<string, number>, user: string, warehouseId?: string) => void;
+  reportProduction: (id: string, good: number, reject: number, reason: string, user: string, warehouseId?: string) => void;
   closeWo: (id: string, variancePct: number, user: string) => void;
 
   createPR: (planId: string, itemIds: string[], user: string) => string[];
   createPlanWOs: (planId: string, user: string) => string[];
+  createPlan: (lines: PlanLine[], user: string) => Promise<Plan>;
   planLog: (id: string, user: string, kind: Activity["kind"], text: string) => void;
+  completePlan: (id: string, user: string) => void;
 
+  createBom: (itemId: string) => Bom;
+  updateBom: (id: string, patch: Partial<Bom>) => void;
+  updateJobCard: (id: string, patch: Partial<JobCard>) => void;
+  createWorkCentre: (input: Pick<WorkCentre, "code" | "name" | "nameHi" | "type" | "labourRate" | "overheadRate">) => WorkCentre;
   newBomVersion: (bomId: string, user: string) => string;
   activateBom: (bomId: string) => void;
 
@@ -635,8 +663,11 @@ interface MfgState {
 
 const nowIso = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
 const pad = (n: number, w = 5) => String(n).padStart(w, "0");
+const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 
-export const useMfg = create<MfgState>()((set, get) => ({
+const demoState = () => ({
+  mode: "demo" as const,
+  loaded: true,
   boms: seedBoms,
   wos: seedWOs,
   jcs: seedJCs,
@@ -649,9 +680,142 @@ export const useMfg = create<MfgState>()((set, get) => ({
   nextPr: 95,
   nextScrap: 143,
   nextPlan: 51,
+});
 
-  woLog: (id, user, kind, text) =>
-    set((s) => ({ wos: s.wos.map((w) => (w.id === id ? { ...w, activities: [act(`a${Date.now()}`, nowIso(), user, kind, text), ...w.activities] } : w)) })),
+type MfgRecord = Bom | Plan | WorkOrder | JobCard | ScrapEntry | WorkCentre | SyncException;
+type MfgKind = "bom" | "plan" | "work_order" | "job_card" | "scrap" | "work_centre" | "exception";
+
+export const useMfg = create<MfgState>()((set, get) => {
+  const saveQueue = new Map<string, { running: boolean; again: boolean }>();
+  let sessionGeneration = 0;
+  let loadSequence = 0;
+  let loadedTenantId: string | null = null;
+  const replaceRecord = (kind: MfgKind, record: MfgRecord) => {
+    switch (kind) {
+      case "bom":
+        set((s) => ({ boms: s.boms.some((x) => x.id === record.id) ? s.boms.map((x) => (x.id === record.id ? record as Bom : x)) : [record as Bom, ...s.boms] }));
+        break;
+      case "plan":
+        set((s) => ({ plans: s.plans.some((x) => x.id === record.id) ? s.plans.map((x) => (x.id === record.id ? record as Plan : x)) : [record as Plan, ...s.plans] }));
+        break;
+      case "work_order":
+        set((s) => ({ wos: s.wos.some((x) => x.id === record.id) ? s.wos.map((x) => (x.id === record.id ? record as WorkOrder : x)) : [record as WorkOrder, ...s.wos] }));
+        break;
+      case "job_card":
+        set((s) => ({ jcs: s.jcs.some((x) => x.id === record.id) ? s.jcs.map((x) => (x.id === record.id ? record as JobCard : x)) : [record as JobCard, ...s.jcs] }));
+        break;
+      case "scrap":
+        set((s) => ({ scrap: s.scrap.some((x) => x.id === record.id) ? s.scrap.map((x) => (x.id === record.id ? record as ScrapEntry : x)) : [record as ScrapEntry, ...s.scrap] }));
+        break;
+      case "work_centre":
+        set((s) => ({ wcs: s.wcs.some((x) => x.id === record.id) ? s.wcs.map((x) => (x.id === record.id ? record as WorkCentre : x)) : [record as WorkCentre, ...s.wcs] }));
+        break;
+      case "exception":
+        set((s) => ({ exceptions: s.exceptions.some((x) => x.id === record.id) ? s.exceptions.map((x) => (x.id === record.id ? record as SyncException : x)) : [record as SyncException, ...s.exceptions] }));
+        break;
+    }
+  };
+  const reloadAfterError = async () => {
+    try {
+      await get().loadTenant();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not reload manufacturing data");
+    }
+  };
+  const saveRecord = <T extends MfgRecord>(kind: MfgKind, record: T) => {
+    if (get().mode !== "api") return;
+    const generation = sessionGeneration;
+    const key = `${kind}:${record.id}`;
+    const queued = saveQueue.get(key);
+    if (queued?.running) {
+      queued.again = true;
+      return;
+    }
+    const entry = { running: true, again: false };
+    saveQueue.set(key, entry);
+    void (async () => {
+      try {
+        do {
+          if (generation !== sessionGeneration) break;
+          entry.again = false;
+          const current = (() => {
+            const state = get();
+            switch (kind) {
+              case "bom": return state.boms.find((x) => x.id === record.id);
+              case "plan": return state.plans.find((x) => x.id === record.id);
+              case "work_order": return state.wos.find((x) => x.id === record.id);
+              case "job_card": return state.jcs.find((x) => x.id === record.id);
+              case "scrap": return state.scrap.find((x) => x.id === record.id);
+              case "work_centre": return state.wcs.find((x) => x.id === record.id);
+              case "exception": return state.exceptions.find((x) => x.id === record.id);
+            }
+          })();
+          if (!current) break;
+          const saved = await tenantApi<MfgRecord>("manufacturing", `/${kind}/${encodeURIComponent(record.id)}`, "PUT", { record: current });
+          if (generation !== sessionGeneration) break;
+          if (!entry.again) replaceRecord(kind, saved);
+        } while (entry.again);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not save manufacturing change");
+        await reloadAfterError();
+      } finally {
+        saveQueue.delete(key);
+      }
+    })();
+  };
+  const postAction = (path: string, body?: unknown) => {
+    if (get().mode !== "api") return;
+    const generation = sessionGeneration;
+    void tenantApi<unknown>("manufacturing", path, "POST", body)
+      .then(async () => {
+        if (generation !== sessionGeneration) return;
+        await get().loadTenant();
+        await useInventory.getState().loadTenant();
+      })
+      .catch(async (error: unknown) => {
+        if (generation !== sessionGeneration) return;
+        toast.error(error instanceof Error ? error.message : "Could not post manufacturing action");
+        await reloadAfterError();
+      });
+  };
+
+  return ({
+  ...demoState(),
+
+  loadTenant: async () => {
+    const tenantId = useApp.getState().session?.tenant.id ?? null;
+    if (tenantId !== loadedTenantId) {
+      sessionGeneration += 1;
+      loadedTenantId = tenantId;
+    }
+    const generation = sessionGeneration;
+    const request = ++loadSequence;
+    set({ mode: "api", loaded: false, boms: [], plans: [], wos: [], jcs: [], scrap: [], wcs: [], exceptions: [] });
+    try {
+      const state = await tenantApi<Pick<MfgState, "boms" | "plans" | "wos" | "jcs" | "scrap" | "wcs" | "exceptions">>("manufacturing", "");
+      if (generation !== sessionGeneration || request !== loadSequence) return;
+      set({ mode: "api", loaded: true, ...state });
+    } catch (error) {
+      if (generation !== sessionGeneration || request !== loadSequence) return;
+      toast.error(error instanceof Error ? error.message : "Could not load manufacturing data");
+      throw error;
+    }
+  },
+
+  resetToDemo: () => {
+    sessionGeneration += 1;
+    loadSequence += 1;
+    loadedTenantId = useApp.getState().session?.tenant.id ?? null;
+    set(demoState());
+  },
+
+  woLog: (id, user, kind, text) => {
+    const current = get().wos.find((w) => w.id === id);
+    if (!current) return;
+    const updated = { ...current, activities: [act(`a${Date.now()}`, nowIso(), user, kind, text), ...current.activities] };
+    set((s) => ({ wos: s.wos.map((w) => (w.id === id ? updated : w)) }));
+    saveRecord("work_order", updated);
+  },
 
   setWoStatus: (id, status, user, text) => {
     set((s) => ({ wos: s.wos.map((w) => (w.id === id ? { ...w, status } : w)) }));
@@ -672,34 +836,54 @@ export const useMfg = create<MfgState>()((set, get) => ({
             qtyPlanned: w.qty, good: 0, reject: 0, plannedMin: Math.round(r.setupMin + r.runMin * w.qty), actualMin: 0,
           };
         });
-    set((s) => ({ jcs: [...s.jcs, ...newJcs], nextJc: n, wos: s.wos.map((x) => (x.id === id ? { ...x, status: "released" } : x)) }));
-    get().woLog(id, user, "status", `Released · ${newJcs.length || "existing"} job cards for ${bom.routing.length} operations · BOM ${bom.code} v${bom.version} pinned`);
+    const at = nowIso();
+    const current = get().wos.find((x) => x.id === id);
+    if (!current) return;
+    const updated = {
+      ...current,
+      status: "released" as const,
+      activities: [act(`a${Date.now()}`, at, user, "status", `Released · ${newJcs.length || "existing"} job cards for ${bom.routing.length} operations · BOM ${bom.code} v${bom.version} pinned`), ...current.activities],
+    };
+    set((s) => ({ jcs: [...s.jcs, ...newJcs], nextJc: n, wos: s.wos.map((x) => (x.id === id ? updated : x)) }));
+    if (get().mode === "api") postAction(`/work-orders/${encodeURIComponent(id)}/release`);
   },
 
-  issueMaterials: (id, qty, user) => {
+  issueMaterials: (id, qty, user, warehouseId) => {
     const at = nowIso();
+    const current = get().wos.find((w) => w.id === id);
+    if (!current) return;
+    const lines = Object.entries(qty).filter(([, q]) => q > 0);
+    const updated = {
+      ...current,
+      issued: Object.entries(qty).reduce((issued, [itemId, q]) => {
+        if (q > 0) issued[itemId] = +((issued[itemId] ?? 0) + q).toFixed(2);
+        return issued;
+      }, { ...current.issued }),
+      moves: [
+        ...current.moves,
+        ...lines.map(([itemId, q]) => ({
+          id: `m${Date.now()}${itemId}`, at, type: "issue" as const, itemId, qty: q,
+          warehouse: warehouseId ?? (itemById(itemId).type === "wip" ? "WIP" : "RMS"),
+        })),
+      ],
+      activities: [act(`a${Date.now()}`, at, user, "status", `Issued ${lines.length} component(s): ${lines.map(([i, q]) => `${q} ${itemById(i).uom} ${itemById(i).code}`).join(", ")}`), ...current.activities],
+    };
     set((s) => ({
       wos: s.wos.map((w) => {
         if (w.id !== id) return w;
-        const issued = { ...w.issued };
-        const moves = [...w.moves];
-        Object.entries(qty).forEach(([itemId, q]) => {
-          if (q <= 0) return;
-          issued[itemId] = +((issued[itemId] ?? 0) + q).toFixed(2);
-          moves.push({ id: `m${Date.now()}${itemId}`, at, type: "issue", itemId, qty: q, warehouse: itemById(itemId).type === "wip" ? "WIP" : "RMS" });
-        });
-        return { ...w, issued, moves };
+        return updated;
       }),
     }));
-    const lines = Object.entries(qty).filter(([, q]) => q > 0);
-    get().woLog(id, user, "status", `Issued ${lines.length} component(s): ${lines.map(([i, q]) => `${q} ${itemById(i).uom} ${itemById(i).code}`).join(", ")}`);
+    if (get().mode === "api") postAction(`/work-orders/${encodeURIComponent(id)}/issue`, { qty, warehouseId });
+    else saveRecord("work_order", updated);
   },
 
-  reportProduction: (id, good, reject, reason, user) => {
+  reportProduction: (id, good, reject, reason, user, warehouseId) => {
     const w = get().wos.find((x) => x.id === id)!;
     const bom = get().boms.find((b) => b.id === w.bomId)!;
     const at = nowIso();
     const back = bom.lines.filter((l) => l.issueMethod === "backflush");
+    const activity = act(`a${Date.now()}`, at, user, "status", `Reported ${good} good${reject ? `, ${reject} rejected (${reason})` : ""} · backflushed ${back.length} component(s) · FG receipt to ${w.warehouse}`);
     set((s) => ({
       wos: s.wos.map((x) => {
         if (x.id !== id) return x;
@@ -712,7 +896,7 @@ export const useMfg = create<MfgState>()((set, get) => ({
         });
         if (good > 0) moves.push({ id: `m${Date.now()}fg`, at, type: "fg_receipt", itemId: x.itemId, qty: good, warehouse: x.warehouse });
         if (reject > 0) moves.push({ id: `m${Date.now()}sc`, at, type: "scrap", itemId: x.itemId, qty: reject, warehouse: "SCR" });
-        return { ...x, produced: x.produced + good, rejected: x.rejected + reject, issued, moves, status: x.status === "released" ? "in_progress" : x.status };
+        return { ...x, produced: x.produced + good, rejected: x.rejected + reject, issued, moves, status: x.status === "released" ? "in_progress" : x.status, activities: [activity, ...x.activities] };
       }),
       // last operation's job card reflects finished qty
       jcs: s.jcs.map((j) => {
@@ -720,10 +904,8 @@ export const useMfg = create<MfgState>()((set, get) => ({
         return last && j.id === last.id ? { ...j, good: j.good + good, reject: j.reject + reject, lastEventAt: at } : j;
       }),
     }));
-    get().woLog(
-      id, user, "status",
-      `Reported ${good} good${reject ? `, ${reject} rejected (${reason})` : ""} · backflushed ${back.length} component(s) · FG receipt to ${w.warehouse}`,
-    );
+    if (get().mode === "api") postAction(`/work-orders/${encodeURIComponent(id)}/report`, { good, reject, reason, warehouseId: warehouseId ?? w.warehouse });
+    else saveRecord("work_order", get().wos.find((x) => x.id === id)!);
   },
 
   closeWo: (id, variancePct, user) => {
@@ -731,8 +913,30 @@ export const useMfg = create<MfgState>()((set, get) => ({
     get().woLog(id, user, "status", `Closed · cost frozen · variance ${variancePct >= 0 ? "+" : ""}${variancePct.toFixed(1)}% vs standard`);
   },
 
-  planLog: (id, user, kind, text) =>
-    set((s) => ({ plans: s.plans.map((p) => (p.id === id ? { ...p, activities: [act(`a${Date.now()}`, nowIso(), user, kind, text), ...p.activities] } : p)) })),
+  planLog: (id, user, kind, text) => {
+    const current = get().plans.find((p) => p.id === id);
+    if (!current) return;
+    const updated = { ...current, activities: [act(`a${Date.now()}`, nowIso(), user, kind, text), ...current.activities] };
+    set((s) => ({ plans: s.plans.map((p) => (p.id === id ? updated : p)) }));
+    saveRecord("plan", updated);
+  },
+
+  completePlan: (id, user) => {
+    const current = get().plans.find((plan) => plan.id === id);
+    if (!current || current.status !== "confirmed") return;
+    const orders = get().wos.filter((wo) => current.workOrders.includes(wo.number));
+    if (!orders.length || orders.some((wo) => !["completed", "closed"].includes(wo.status))) {
+      toast.error("Complete all work orders before completing the production plan.");
+      return;
+    }
+    const updated = {
+      ...current,
+      status: "completed" as const,
+      activities: [act(`a${Date.now()}`, nowIso(), user, "status", "Plan completed"), ...current.activities],
+    };
+    set((state) => ({ plans: state.plans.map((plan) => (plan.id === id ? updated : plan)) }));
+    saveRecord("plan", updated);
+  },
 
   createPR: (planId, itemIds, user) => {
     let n = get().nextPr;
@@ -752,7 +956,10 @@ export const useMfg = create<MfgState>()((set, get) => ({
 
   createPlanWOs: (planId, user) => {
     const plan = get().plans.find((p) => p.id === planId)!;
-    const tree = flatten(explodePlan(plan, get().boms)).filter((n) => n.make && n.toMake > 0);
+    const openOrders = get().mode === "api"
+      ? openPurchaseOrderQuantities(usePurchase.getState().orders)
+      : ON_ORDER;
+    const tree = flatten(explodePlan(plan, get().boms, useInventory.getState().items, openOrders)).filter((n) => n.make && n.toMake > 0);
     let n = get().nextWo;
     const newWos: WorkOrder[] = tree.map((node) => {
       const bom = activeBomFor(node.itemId, get().boms)!;
@@ -766,50 +973,137 @@ export const useMfg = create<MfgState>()((set, get) => ({
         activities: [act(`a${Date.now()}`, nowIso(), user, "created", `Created from ${plan.number} · BOM ${bom.code} v${bom.version} pinned`)],
       });
     });
+    const planActivity = act(`a${Date.now()}`, nowIso(), user, "status", `Confirmed · ${newWos.length} work order(s) created: ${newWos.map((w) => w.number).join(", ")}`);
     set((s) => ({
       wos: [...newWos, ...s.wos],
       nextWo: n,
-      plans: s.plans.map((p) => (p.id === planId ? { ...p, status: "confirmed", workOrders: [...p.workOrders, ...newWos.map((w) => w.number)] } : p)),
+      plans: s.plans.map((p) => (p.id === planId ? { ...p, status: "confirmed", workOrders: [...p.workOrders, ...newWos.map((w) => w.number)], activities: [planActivity, ...p.activities] } : p)),
     }));
-    get().planLog(planId, user, "status", `Confirmed · ${newWos.length} work order(s) created: ${newWos.map((w) => w.number).join(", ")}`);
+    if (get().mode === "api") postAction(`/plans/${encodeURIComponent(planId)}/create-work-orders`, { workOrders: newWos });
     return newWos.map((w) => w.number);
+  },
+
+  createPlan: async (lines, user) => {
+    const generation = sessionGeneration;
+    const plan: Plan = {
+      id: newId("plan"),
+      number: `PP-${TODAY.slice(2, 4)}-${pad(get().nextPlan)}`,
+      date: TODAY,
+      status: "draft",
+      createdBy: user,
+      lines,
+      workOrders: [],
+      requisitions: {},
+      activities: [act(`a${Date.now()}`, nowIso(), user, "created", "Production plan created from open sales-order demand")],
+    };
+    set((s) => ({ plans: [plan, ...s.plans], nextPlan: s.nextPlan + 1 }));
+    if (get().mode !== "api") return plan;
+    try {
+      const saved = await tenantApi<Plan>("manufacturing", `/plan/${encodeURIComponent(plan.id)}`, "PUT", { record: plan });
+      if (generation !== sessionGeneration) throw new Error("Tenant session changed before the production plan was saved");
+      replaceRecord("plan", saved);
+      return saved;
+    } catch (error) {
+      if (generation === sessionGeneration) {
+        toast.error(error instanceof Error ? error.message : "Could not create production plan");
+        set((s) => ({ plans: s.plans.filter((item) => item.id !== plan.id) }));
+      }
+      throw error;
+    }
+  },
+
+  createBom: (itemId) => {
+    const item = itemById(itemId);
+    const version = Math.max(0, ...get().boms.filter((b) => b.itemId === itemId).map((b) => b.version)) + 1;
+    const bom: Bom = {
+      id: newId("bom"),
+      code: `BOM-${item.code}`,
+      itemId,
+      version,
+      status: "draft",
+      qtyPer: 1,
+      lines: [],
+      outputs: [{ id: newId("out"), name: item.name, itemId, qty: 1, uom: item.uom, isMain: true, costSharePct: 100 }],
+      routing: [],
+      routingCode: `RT-${item.code}-v${version}`,
+      effectiveFrom: TODAY,
+    };
+    set((s) => ({ boms: [bom, ...s.boms] }));
+    saveRecord("bom", bom);
+    return bom;
+  },
+
+  updateBom: (id, patch) => {
+    const current = get().boms.find((b) => b.id === id);
+    if (!current || current.status !== "draft") return;
+    const updated = { ...current, ...patch };
+    set((s) => ({ boms: s.boms.map((b) => (b.id === id ? updated : b)) }));
+    saveRecord("bom", updated);
+  },
+
+  updateJobCard: (id, patch) => {
+    const current = get().jcs.find((j) => j.id === id);
+    if (!current) return;
+    const updated = { ...current, ...patch };
+    set((s) => ({ jcs: s.jcs.map((j) => (j.id === id ? updated : j)) }));
+    saveRecord("job_card", updated);
+  },
+
+  createWorkCentre: (input) => {
+    const workCentre: WorkCentre = {
+      ...input,
+      id: newId("wc"),
+      status: "idle",
+      utilisationToday: 0,
+    };
+    set((s) => ({ wcs: [workCentre, ...s.wcs] }));
+    saveRecord("work_centre", workCentre);
+    return workCentre;
   },
 
   newBomVersion: (bomId, user) => {
     const b = get().boms.find((x) => x.id === bomId)!;
     const max = Math.max(...get().boms.filter((x) => x.itemId === b.itemId).map((x) => x.version));
-    const id = `b${Date.now()}`;
+    const id = newId("bom");
     const nb: Bom = { ...b, id, version: max + 1, status: "draft", effectiveFrom: TODAY, routingCode: b.routingCode.replace(/v\d+$/, `v${max + 1}`), notes: `Copied from v${b.version} by ${user}` };
     set((s) => ({ boms: [...s.boms, nb] }));
+    saveRecord("bom", nb);
     return id;
   },
 
   activateBom: (bomId) => {
     const b = get().boms.find((x) => x.id === bomId)!;
-    set((s) => ({
-      boms: s.boms.map((x) => (x.itemId === b.itemId ? { ...x, status: x.id === bomId ? "active" : x.status === "active" ? "obsolete" : x.status } : x)),
-    }));
+    const updated = get().boms.map((x) => (x.itemId === b.itemId ? { ...x, status: x.id === bomId ? "active" as const : x.status === "active" ? "obsolete" as const : x.status } : x));
+    set({ boms: updated });
+    updated.filter((x) => x.itemId === b.itemId && (x.id === bomId || x.status === "obsolete")).forEach((x) => saveRecord("bom", x));
   },
 
-  setWcStatus: (wcId, status, reason) =>
-    set((s) => ({
-      wcs: s.wcs.map((w) =>
-        w.id === wcId ? { ...w, status, downReason: status === "down" ? reason : undefined, currentJob: status === "down" ? undefined : w.currentJob } : w,
-      ),
-    })),
+  setWcStatus: (wcId, status, reason) => {
+    const current = get().wcs.find((w) => w.id === wcId);
+    if (!current) return;
+    const updated = { ...current, status, downReason: status === "down" ? reason : undefined, currentJob: status === "down" ? undefined : current.currentJob };
+    set((s) => ({ wcs: s.wcs.map((w) => (w.id === wcId ? updated : w)) }));
+    saveRecord("work_centre", updated);
+  },
 
   addScrap: (e) => {
     const n = get().nextScrap;
     const number = `SCR-2026-${pad(n, 4)}`;
-    set((s) => ({ scrap: [{ ...e, id: `s${Date.now()}`, number }, ...s.scrap], nextScrap: n + 1 }));
+    const entry = { ...e, id: newId("scrap"), number };
+    set((s) => ({ scrap: [entry, ...s.scrap], nextScrap: n + 1 }));
+    saveRecord("scrap", entry);
     return number;
   },
 
-  resolveException: (id, status, resolution, reassignTo) =>
-    set((s) => ({
-      exceptions: s.exceptions.map((x) => (x.id === id ? { ...x, status, resolution, jcNumber: reassignTo ?? x.jcNumber } : x)),
-    })),
-}));
+  resolveException: (id, status, resolution, reassignTo) => {
+    const current = get().exceptions.find((x) => x.id === id);
+    if (!current) return;
+    const updated = { ...current, status, resolution, jcNumber: reassignTo ?? current.jcNumber };
+    set((s) => ({ exceptions: s.exceptions.map((x) => (x.id === id ? updated : x)) }));
+    saveRecord("exception", updated);
+  },
+});
+});
 
 /* ============================ Lookups ============================ */
 
