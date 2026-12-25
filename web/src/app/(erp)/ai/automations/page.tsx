@@ -12,6 +12,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { type AiAutomation, useAi } from "@/lib/store/ai";
 import { cn, formatDateTime, formatINR0 } from "@/lib/utils";
+import { RunNow } from "@/components/ai/live";
 
 type Draft = Omit<AiAutomation, "id" | "runsToday" | "runsWeek" | "successRate" | "lastRunAt">;
 
@@ -66,6 +67,7 @@ export default function AutomationsPage() {
   const automations = useAi((s) => s.automations);
   const agents = useAi((s) => s.agents);
   const toggle = useAi((s) => s.toggleAutomation);
+  const isLive = useAi((s) => s.mode === "api");
   const [editing, setEditing] = React.useState<AiAutomation | null>(null);
   const [creating, setCreating] = React.useState(false);
   const [filter, setFilter] = React.useState<"all" | "on" | "off">("all");
@@ -87,7 +89,7 @@ export default function AutomationsPage() {
               </button>
             ))}
           </div>
-          <Button variant="primary" onClick={() => setCreating(true)}><Plus /> New automation</Button>
+          {!isLive && <Button variant="primary" onClick={() => setCreating(true)}><Plus /> New automation</Button>}
         </div>
       </div>
 
@@ -154,7 +156,8 @@ export default function AutomationsPage() {
                       <span><b className="tabular text-ink">{a.runsToday}</b> today · <b className="tabular text-ink">{a.runsWeek}</b> this week</span>
                       <span className={cn(a.successRate >= 90 ? "text-success" : a.successRate >= 75 ? "text-warning" : "text-ink-3")}>{a.runsWeek ? `${a.successRate}% success` : "No runs yet"}</span>
                       <span>Last {a.lastRunAt ? formatDateTime(a.lastRunAt) : "never"}{a.nextRunAt && a.enabled ? ` · next ${formatDateTime(a.nextRunAt)}` : ""}</span>
-                      <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setEditing(a)}><Pencil /> Edit</Button>
+                      <span className="ml-auto" />{isLive && <RunNow automation={a} />}
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(a)}><Pencil /> Edit</Button>
                     </div>
                   </div>
                 </article>

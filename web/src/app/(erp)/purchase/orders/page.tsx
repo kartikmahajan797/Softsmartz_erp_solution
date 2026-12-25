@@ -7,7 +7,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { PartyCell } from "@/components/inventory/shared";
 import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { type PurchaseOrder, PO_APPROVAL_LIMIT, poTotals, usePurchase } from "@/lib/store/purchase";
+import { type PurchaseOrder, poTotals, usePurchase } from "@/lib/store/purchase";
 import { cn, daysBetween, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
 const open = (o: PurchaseOrder) => ["approved", "partially_received"].includes(o.status);
@@ -58,7 +58,7 @@ export default function PurchaseOrdersPage() {
       stats={[
         { label: "To receive", value: orders.filter(open).length, hint: formatLakh(orders.filter(open).reduce((a, o) => a + poTotals(o).total, 0)) + " on order", filter: "open" },
         { label: "Late from vendor", value: orders.filter((o) => open(o) && daysBetween(TODAY, o.expectedDate) < 0).length, hint: "Past expected date", tone: "danger", filter: "late" },
-        { label: "Waiting approval", value: orders.filter((o) => o.status === "pending_approval").length, hint: `Above ${formatLakh(PO_APPROVAL_LIMIT)}`, tone: "warning", filter: "approval" },
+        { label: "Waiting approval", value: orders.filter((o) => o.status === "pending_approval").length, hint: "By approval rule", tone: "warning", filter: "approval" },
         { label: "Drafts", value: orders.filter((o) => o.status === "draft").length, hint: "Not yet sent", filter: "draft" },
       ]}
       crumbs={[{ label: "Purchase", href: "/purchase/orders" }, { label: "Purchase orders" }]}
@@ -110,7 +110,7 @@ export default function PurchaseOrdersPage() {
                 variant: "primary",
                 run: (rows) => {
                   const pend = rows.filter((r) => r.status === "pending_approval");
-                  pend.forEach((r) => setStatus(r.id, "approved", role.user, `Approved (above ${formatINR(PO_APPROVAL_LIMIT)} limit)`, "approved"));
+                  pend.forEach((r) => setStatus(r.id, "approved", role.user, "Approved", "approved"));
                   toast.success(`${pend.length} PO(s) approved`, { description: pend.length < rows.length ? "Only POs waiting approval were changed" : undefined });
                 },
               },

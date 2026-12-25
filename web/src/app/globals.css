@@ -159,3 +159,12 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .anim-fade, .anim-pop, .anim-slide { animation: none; }
 }
+
+/* Printing: when a document preview is open only that goes to the printer; otherwise the page without the app around it. */
+@media print {
+  body:has([data-print-root]) > *:not([data-print-root]) { display: none !important; }
+  body:not(:has([data-print-root])):has([data-print-area]) * { visibility: hidden; }
+  body:not(:has([data-print-root])) [data-print-area],
+  body:not(:has([data-print-root])) [data-print-area] * { visibility: visible; }
+  body:not(:has([data-print-root])) [data-print-area] { position: absolute; inset: 0 0 auto 0; max-width: none; border: 0; box-shadow: none; print-color-adjust: exact; }
+}

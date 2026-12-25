@@ -31,7 +31,8 @@ import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from 
 import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { balanceDue, invTotals, payStatus, useFinance } from "@/lib/store/finance";
-import { cn, formatDate, formatDateTime, formatINR } from "@/lib/utils";
+import { cn, formatDate, formatDateTime, formatINR, nowMs } from "@/lib/utils";
+import { RecordEwayDialog, RecordIrnDialog } from "@/components/finance/portal-dialogs";
 
 const STEPS = [
   { key: "draft", label: "Draft" },
@@ -59,6 +60,7 @@ export default function InvoicePage() {
   const [posting, setPosting] = React.useState(false);
   const [receipt, setReceipt] = React.useState(false);
   const [eway, setEway] = React.useState(false);
+  const [irn, setIrn] = React.useState(false);
   const [cancel, setCancel] = React.useState(false);
   const [cn_, setCn] = React.useState(false);
   const [reason, setReason] = React.useState("Data entry mistake");
@@ -76,7 +78,7 @@ export default function InvoicePage() {
   const pay = payStatus(inv);
   const due = balanceDue(inv);
   const linked = payments.filter((p) => p.allocations.some((a) => a.doc === inv.number));
-  const ackHours = inv.ackDate ? (Date.parse("2026-10-02T14:00:00") - Date.parse(inv.ackDate)) / 36e5 : 99;
+  const ackHours = inv.ackDate ? (nowMs() - Date.parse(inv.ackDate)) / 36e5 : 99;
   const canCancelIrn = inv.irnStatus === "irn_generated" && ackHours < 24;
   const current = inv.status === "draft" ? "draft" : pay === "paid" ? "paid" : inv.irnStatus === "irn_generated" ? "irn" : "posted";
   const pending = inv.irnStatus === "irn_pending";
@@ -114,7 +116,8 @@ export default function InvoicePage() {
           {pending ? <Loader2 className="animate-spin" /> : <RefreshCw />} {pending ? "Waiting for IRP…" : "Retry IRN"}
         </Button>
       )}
-      {inv.status === "posted" && !inv.ewayBill && inv.irnStatus === "irn_generated" && (
+      {live && inv.irnStatus === "irn_failed" && ["owner", "accountant"].includes(role.key) && <Button variant="primary" onClick={() => setIrn(true)}><RefreshCw /> e-Invoice / record IRN</Button>}
+      {inv.status === "posted" && !inv.ewayBill && (inv.irnStatus === "irn_generated" || (live && inv.irnStatus === "not_applicable")) && (
         <Button onClick={() => setEway(true)}><Truck /> e-Way bill</Button>
       )}
       {inv.status === "posted" && due > 0 && role.seesCost && (
@@ -122,17 +125,17 @@ export default function InvoicePage() {
           <IndianRupee /> Record payment
         </Button>
       )}
-      <Button onClick={() => toast.success("PDF generated", { description: `${inv.number}.pdf · branded template` })}><Printer /> Print</Button>
+      <Button onClick={() => window.print()}><Printer /> Print</Button>
       <Menu>
         <MenuTrigger asChild>
           <Button variant="ghost" size="icon" aria-label="More actions"><MoreHorizontal /></Button>
         </MenuTrigger>
         <MenuContent align="start">
           <MenuItem icon={<MessageCircle />} onSelect={() => toast.success(`Invoice sent on WhatsApp to ${party.contact}`, { description: `${party.phone} · PDF + payment link` })}>Send on WhatsApp</MenuItem>
-          <MenuItem icon={<Download />} onSelect={() => toast.success("e-Invoice JSON downloaded")}>Download e-invoice JSON</MenuItem>
+          <MenuItem icon={<Download />} disabled={!live || inv.irnStatus !== "irn_failed"} onSelect={() => setIrn(true)}>Download e-invoice JSON</MenuItem>
           <MenuSeparator />
           <MenuItem icon={<FileMinus />} disabled={inv.status !== "posted"} onSelect={() => setCn(true)}>Create credit note</MenuItem>
-          <MenuItem icon={<Ban />} danger disabled={!canCancelIrn} onSelect={() => setCancel(true)}>
+          <MenuItem icon={<Ban />} danger disabled={!canCancelIrn || live} onSelect={() => setCancel(true)}>
             Cancel IRN {canCancelIrn ? "(within 24 h)" : "(window closed)"}
           </MenuItem>
         </MenuContent>
@@ -148,7 +151,7 @@ export default function InvoicePage() {
       banner={
         inv.irnStatus === "irn_failed" ? (
           <Banner tone="danger" icon={<AlertTriangle />}>
-            {live ? <>IRN not generated: {inv.lastError}.</> : <>IRN request failed after {inv.attempts} attempts: {inv.lastError}. The invoice is in the retry queue.</>} Goods should not leave without the signed QR.
+            {live ? <>IRN is not recorded yet.</> : <>IRN request failed after {inv.attempts} attempts: {inv.lastError}. The invoice is in the retry queue.</>} Goods should not leave without the signed QR.
           </Banner>
         ) : inv.status === "draft" ? (
           <Banner tone="info" icon={<Clock />}>
@@ -213,7 +216,8 @@ export default function InvoicePage() {
       <InvoiceDocument inv={inv} />
 
       <ReceiptDialog open={receipt} onOpenChange={setReceipt} customerId={inv.customerId} invoiceNumber={inv.number} />
-      <EwayDialog inv={inv} open={eway} onOpenChange={setEway} />
+      {live ? eway && <RecordEwayDialog inv={inv} onClose={() => setEway(false)} /> : <EwayDialog inv={inv} open={eway} onOpenChange={setEway} />}
+      {irn && <RecordIrnDialog inv={inv} onClose={() => setIrn(false)} />}
       <CreditNoteDialog open={cn_} onOpenChange={setCn} invoiceNumber={inv.number} />
       <Dialog
         open={cancel}

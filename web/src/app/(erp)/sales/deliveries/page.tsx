@@ -2,18 +2,20 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { FileText } from "lucide-react";
+import { FileText, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { ListPage } from "@/components/erp/list-page";
 import type { Column } from "@/components/erp/data-table";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PrintDelivery } from "@/components/documents/print-document";
 import { partyById } from "@/lib/data/masters";
 import { type DeliveryChallan, useSales } from "@/lib/store/sales";
 import { useFinance } from "@/lib/store/finance";
 import { formatDate, formatINR, formatLakh, formatNum } from "@/lib/utils";
 
 export default function DeliveriesPage() {
+  const [printing, setPrinting] = React.useState<DeliveryChallan | null>(null);
   const router = useRouter();
   const deliveries = useSales((s) => s.deliveries);
   const orders = useSales((s) => s.orders);
@@ -65,9 +67,11 @@ export default function DeliveriesPage() {
           <span className="text-xs text-ink-3">Post challan first</span>
         ),
     },
+    { key: "print", header: "", sortable: false, cell: (r) => <Button size="xs" variant="ghost" aria-label={`Print ${r.number}`} onClick={(e) => { e.stopPropagation(); setPrinting(r); }}><Printer className="!size-3" /> Print</Button> },
   ];
 
-  return (
+  return (<>
+    {printing && <PrintDelivery delivery={printing} onClose={() => setPrinting(null)} />}
     <ListPage
       title="Delivery challans"
       crumbs={[{ label: "Sales", href: "/sales/orders" }, { label: "Delivery challans" }]}
@@ -99,5 +103,5 @@ export default function DeliveriesPage() {
         },
       ]}
     />
-  );
+  </>);
 }

@@ -14,15 +14,14 @@ import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { type PayMode, type Payment, useFinance } from "@/lib/store/finance";
 import { useVendors } from "@/lib/store/purchase";
-import { useSettings } from "@/lib/store/settings";
 import { cn, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
+import { useApproval } from "@/lib/approvals";
 
 export default function PaymentsPage() {
   const role = useRole();
   const payments = useFinance((s) => s.payments);
   const approvePayment = useFinance((s) => s.approvePayment);
-  const live = useFinance((s) => s.mode === "api");
-  const canApprove = live ? role.key === "owner" : role.approves;
+  const canApprove = role.key !== "production" && role.approves;
   const approve = async (p: Payment) => {
     try {
       await approvePayment(p.id);
@@ -154,8 +153,6 @@ export default function PaymentsPage() {
 
 function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const record = useFinance((s) => s.recordPayment);
-  const rules = useSettings((s) => s.rules);
-  const limit = rules.find((r) => r.docType === "Vendor payment" && r.active)?.threshold ?? Infinity;
   const vendors = useVendors().filter((p) => p.type.includes("vendor"));
   const live = useFinance((s) => s.mode === "api");
   const [saving, setSaving] = React.useState(false);
@@ -170,14 +167,15 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     if (open) { setPartyId(""); setAmount(0); setMode("NEFT"); setBill(""); setErr(""); }
   }
   const vendor = partyId ? partyById(partyId) : undefined;
-  const needsApproval = amount > limit;
+  const approval = useApproval("Vendor payment", { amount });
+  const needsApproval = approval.needed;
 
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       title="Record vendor payment"
-      description="Posts Vendor Dr / Bank Cr. Payments above the approval limit wait for the Owner."
+      description="Posts Vendor Dr / Bank Cr. Payments covered by an approval rule wait for the approver."
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -193,7 +191,7 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
               try {
                 const p = await record({ date: TODAY, partyId, amount, mode, bank: "HDFC Bank ··4417", reference: "—", allocations: bill.trim() ? [{ doc: bill.trim(), amount }] : [] }, needsApproval);
                 const waiting = p.status === "pending_approval";
-                toast.success(waiting ? `${p.number} sent for approval` : `${p.number} posted`, { description: waiting ? `Above ${formatINR(limit)} limit (FR-PL-04)` : vendor.name });
+                toast.success(waiting ? `${p.number} sent for approval` : `${p.number} posted`, { description: waiting ? approval.reason : vendor.name });
                 onOpenChange(false);
               } catch (error) {
                 setErr(error instanceof Error ? error.message : "Could not record the payment");
@@ -229,7 +227,7 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
       {vendor?.msme && (
         <p className="mt-3 rounded-md bg-info-bg px-3 py-2 text-xs text-info">MSME supplier — pay within the agreed terms (max 45 days) to keep the expense deductible.</p>
       )}
-      {needsApproval && <p className="mt-3 rounded-md bg-warning-bg px-3 py-2 text-xs text-warning">Above the {formatINR(limit)} limit — will be routed to the Owner for approval.</p>}
+      {needsApproval && <p className="mt-3 rounded-md bg-warning-bg px-3 py-2 text-xs text-warning">{approval.reason} — it will wait for {approval.approver}.</p>}
       {err && <p className="mt-3 rounded-md bg-danger-bg px-3 py-2 text-sm text-danger">{err}</p>}
     </Dialog>
   );

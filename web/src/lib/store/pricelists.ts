@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { itemById } from "@/lib/data/masters";
+import { createRecordSync } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
 
 /** Customer price lists with volume slabs and validity (FR-SP-01). Applied on quotation / SO lines. */
@@ -104,6 +105,10 @@ const seed: PriceList[] = [
 ];
 
 interface PriceListState {
+  /** "api": the signed-in company's own lists, saved on the server. */
+  mode: "demo" | "api";
+  setTenantLists: (lists: PriceList[]) => void;
+  resetToDemo: () => void;
   lists: PriceList[];
   update: (id: string, patch: Partial<PriceList>, user: string) => void;
   add: (p: Omit<PriceList, "id" | "updatedAt" | "updatedBy">, user: string) => PriceList;
@@ -111,12 +116,28 @@ interface PriceListState {
 
 const stamp = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
 
-export const usePriceLists = create<PriceListState>()((set) => ({
-  lists: seed,
-  update: (id, patch, user) => set((s) => ({ lists: s.lists.map((p) => (p.id === id ? { ...p, ...patch, updatedBy: user, updatedAt: stamp() } : p)) })),
-  add: (p, user) => {
-    const created: PriceList = { ...p, id: `pl${Date.now()}`, updatedBy: user, updatedAt: stamp() };
-    set((s) => ({ lists: [created, ...s.lists] }));
-    return created;
-  },
-}));
+export const usePriceLists = create<PriceListState>()((set, get) => {
+  const sync = createRecordSync<"price_list">({
+    base: "sales",
+    enabled: () => get().mode === "api",
+    current: (_kind, id) => get().lists.find((p) => p.id === id),
+    onSaved: (_kind, id, saved) => set((s) => ({ lists: s.lists.map((p) => (p.id === id ? { ...p, code: String(saved.code) } : p)) })),
+    onError: () => window.dispatchEvent(new Event("focus")), // the app shell reloads the company's records
+  });
+  return {
+    mode: "demo",
+    lists: seed,
+    setTenantLists: (lists) => set({ mode: "api", lists }),
+    resetToDemo: () => set({ mode: "demo", lists: seed }),
+    update: (id, patch, user) => {
+      set((s) => ({ lists: s.lists.map((p) => (p.id === id ? { ...p, ...patch, updatedBy: user, updatedAt: stamp() } : p)) }));
+      sync("price_list", id);
+    },
+    add: (p, user) => {
+      const created: PriceList = { ...p, id: `pl${Date.now()}`, updatedBy: user, updatedAt: stamp() };
+      set((s) => ({ lists: [created, ...s.lists] }));
+      sync("price_list", created.id);
+      return created;
+    },
+  };
+});

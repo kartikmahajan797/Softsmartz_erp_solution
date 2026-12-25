@@ -1,9 +1,11 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, NotFoundException, Param, Post, Put, Req } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
+import { hidesCost, maskWorkCentre } from "./tenant-costs";
+import { flushAudit, noteRecord } from "./tenant-audit";
 import { Database } from "./database";
 import type { RequestWithCookies } from "./platform-guard";
-import { requireFeature, requireTenantUser } from "./tenant-guard";
+import { requireFeature, requireTenantUser, type TenantUserIdentity } from "./tenant-guard";
 import { checkWrite, isDate, isNonNeg, isNum, isReq, isStr } from "./tenant-records";
 
 type RecordKind = "bom" | "plan" | "work_order" | "job_card" | "scrap" | "work_centre" | "exception";
@@ -89,13 +91,15 @@ async function getKind(client: PoolClient, tenantId: string, kind: RecordKind, i
   return result.rows[0]?.payload as JsonRecord | undefined;
 }
 
-async function putRecord(client: PoolClient, tenantId: string, userId: string, kind: RecordKind, record: JsonRecord) {
+async function putRecord(client: PoolClient, user: TenantUserIdentity, kind: RecordKind, record: JsonRecord) {
+  const old = await client.query(`SELECT payload FROM ${MFG_TABLE} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, record.id]);
+  noteRecord(user, "Manufacturing", kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), record.number, old.rows[0]?.payload, record as Record<string, unknown>);
   await client.query(
     `INSERT INTO ${MFG_TABLE} (tenant_id, kind, id, number, payload, created_by)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6)
      ON CONFLICT (tenant_id, kind, id)
      DO UPDATE SET number = EXCLUDED.number, payload = EXCLUDED.payload, updated_at = now()`,
-    [tenantId, kind, record.id, record.number, JSON.stringify(record), userId],
+    [user.tenantId, kind, record.id, record.number, JSON.stringify(record), user.userId],
   );
 }
 
@@ -219,7 +223,8 @@ export class TenantManufacturingController {
   async state(@Req() request: RequestWithCookies) {
     const user = await requireTenantUser(this.database, request);
     requireFeature(user, "core.erp");
-    return loadState(this.database, user.tenantId);
+    const state = await loadState(this.database, user.tenantId);
+    return hidesCost(user.role) ? { ...state, wcs: state.wcs.map(maskWorkCentre) } : state;
   }
 
   @Put(":kind/:id")
@@ -240,6 +245,7 @@ export class TenantManufacturingController {
       }
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${MFG_TABLE}:${user.tenantId}:${kind}:${id}`]);
       const current = await getKind(client, user.tenantId, kind, id, true);
+      if (kind === "work_centre" && hidesCost(user.role)) Object.assign(record, { labourRate: current?.labourRate ?? 0, overheadRate: current?.overheadRate ?? 0 });
       if (kind === "bom") {
         if (current && (current.itemId !== record.itemId || current.code !== record.code || current.version !== record.version)) {
           throw new ConflictException("BOM product, code, and version are immutable; create a new version to change them");
@@ -415,7 +421,8 @@ export class TenantManufacturingController {
         const prefix = kind === "plan" ? `PP-${datePrefix(date)}-` : kind === "work_order" ? `WO-${date.slice(0, 4)}-` : `SCR-${date.slice(0, 4)}-`;
         payload.number = await nextNumber(client, user.tenantId, kind, prefix, kind === "scrap" ? 4 : 5);
       }
-      await putRecord(client, user.tenantId, user.userId, kind, payload);
+      await putRecord(client, user, kind, payload);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return payload;
     } catch (error) {
@@ -508,13 +515,14 @@ export class TenantManufacturingController {
         const date = isDate(value.plannedStart) ? String(value.plannedStart) : new Date().toISOString().slice(0, 10);
         const number = await nextNumber(client, user.tenantId, "work_order", `WO-${date.slice(0, 4)}-`, 5);
         const row = { ...value, id: String(value.id), number, planId } as JsonRecord;
-        await putRecord(client, user.tenantId, user.userId, "work_order", row);
+        await putRecord(client, user, "work_order", row);
         rows.push(row);
         plannedByItem.set(itemId, planned + Number(value.qty));
       }
       if (!rows.length) throw new BadRequestException("This plan has no make demand with an active BOM");
       const updatedPlan = { ...plan, status: "confirmed", workOrders: [...new Set([...(plan.workOrders as string[]), ...rows.map((row) => row.number)])] } as JsonRecord;
-      await putRecord(client, user.tenantId, user.userId, "plan", updatedPlan);
+      await putRecord(client, user, "plan", updatedPlan);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { plan: updatedPlan, workOrders: rows };
     } catch (error) {
@@ -554,14 +562,15 @@ export class TenantManufacturingController {
           plannedMin: Math.round(Number(op.setupMin) + Number(op.runMin) * Number(wo.qty)), actualMin: 0,
         } as JsonRecord;
         validateRecord("job_card", card);
-        await putRecord(client, user.tenantId, user.userId, "job_card", card);
+        await putRecord(client, user, "job_card", card);
         cards.push(card);
       }
       const updated = {
         ...wo, status: "released",
         activities: [{ id: `a_${randomUUID().replace(/-/g, "").slice(0, 12)}`, at, user: user.name, kind: "status", text: `Released · ${cards.length} job cards created · BOM ${bom.code} v${bom.version}` }, ...(wo.activities as unknown[])],
       } as JsonRecord;
-      await putRecord(client, user.tenantId, user.userId, "work_order", updated);
+      await putRecord(client, user, "work_order", updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { workOrder: updated, jobCards: cards };
     } catch (error) {
@@ -607,7 +616,8 @@ export class TenantManufacturingController {
         ...wo, issued, moves: [...(wo.moves as unknown[]), ...moves],
         activities: [{ id: `a_${randomUUID().replace(/-/g, "").slice(0, 12)}`, at, user: user.name, kind: "status", text: `Materials issued · ${moves.length} stock movement(s)` }, ...(wo.activities as unknown[])],
       } as JsonRecord;
-      await putRecord(client, user.tenantId, user.userId, "work_order", updated);
+      await putRecord(client, user, "work_order", updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { workOrder: updated };
     } catch (error) {
@@ -667,22 +677,23 @@ export class TenantManufacturingController {
       if (!cards.rowCount) throw new ConflictException("Release the work order before reporting production");
       const lastCard = cards.rows[0].payload as JsonRecord;
       const updatedCard = { ...lastCard, good: Number(lastCard.good) + good, reject: Number(lastCard.reject) + reject, lastEventAt: at };
-      await putRecord(client, user.tenantId, user.userId, "job_card", updatedCard);
+      await putRecord(client, user, "job_card", updatedCard);
       const updated = {
         ...wo, produced: Number(wo.produced) + good, rejected: Number(wo.rejected) + reject, issued,
         status: "in_progress",
         moves: [...(wo.moves as unknown[]), ...moves],
         activities: [{ id: `a_${randomUUID().replace(/-/g, "").slice(0, 12)}`, at, user: user.name, kind: "status", text: `Reported ${good} good${reject ? `, ${reject} rejected (${String(body.reason)})` : ""} · ${moves.length} stock movement(s)` }, ...(wo.activities as unknown[])],
       } as JsonRecord;
-      await putRecord(client, user.tenantId, user.userId, "work_order", updated);
+      await putRecord(client, user, "work_order", updated);
       if (reject > 0) {
         const scrapNumber = await nextNumber(client, user.tenantId, "scrap", `SCR-${at.slice(0, 4)}-`, 4);
         const scrap = {
           id: `scr_${randomUUID().replace(/-/g, "").slice(0, 16)}`, number: scrapNumber, date: at.slice(0, 10), type: "scrap",
           woId: id, itemId: wo.itemId, qty: reject, reason: body.reason, wcId: "wc7", note: "Reported from work order",
         } as JsonRecord;
-        await putRecord(client, user.tenantId, user.userId, "scrap", scrap);
+        await putRecord(client, user, "scrap", scrap);
       }
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { workOrder: updated, jobCard: updatedCard };
     } catch (error) {

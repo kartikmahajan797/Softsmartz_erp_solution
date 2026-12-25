@@ -10,6 +10,8 @@ export interface CompanyProfile {
   gstin: string;
   pan: string;
   address: string;
+  city?: string;
+  pincode?: string;
   state: string;
   stateCode: string;
   fyStartMonth: number;

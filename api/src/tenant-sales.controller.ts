@@ -58,6 +58,20 @@ const KINDS: Record<string, KindSpec> = {
     },
     refs: (r) => [["customer", r.customerId]],
   },
+  price_list: {
+    numberField: "code",
+    series: () => ({ prefix: "PL-", width: 3 }),
+    validate: (r) => {
+      if (!isReq(r.name, 200) || !["standard", "customer", "volume"].includes(String(r.type))) throw new BadRequestException("Name and type are required");
+      if (!isDate(r.validFrom) || (r.validTo !== "" && (!isDate(r.validTo) || String(r.validTo) < String(r.validFrom)))) throw new BadRequestException("Invalid validity dates");
+      if (!Array.isArray(r.customers) || r.customers.length > 1000 || !r.customers.every((c) => isReq(c, 64))) throw new BadRequestException("Invalid customers");
+      if (typeof r.active !== "boolean" || !isNonNeg(r.priority) || !isStr(r.notes, 2000)) throw new BadRequestException("Invalid price list details");
+      const ok = (l: any) => l && isReq(l.itemId, 64) && isNonNeg(l.rate) && isNonNeg(l.discountPct) && l.discountPct <= 100 && Array.isArray(l.slabs) && l.slabs.length <= 50 && l.slabs.every((s: any) => s && isNonNeg(s.minQty) && isNonNeg(s.rate));
+      if (!Array.isArray(r.lines) || r.lines.length > 5000 || !r.lines.every(ok)) throw new BadRequestException("Invalid price lines");
+      return r.validFrom as string;
+    },
+    refs: (r) => (r.customers as string[]).map((c): [string, unknown] => ["customer", c]),
+  },
   delivery: {
     numberField: "number",
     series: (d) => ({ prefix: `DC/${fy(d)}/`, width: 4 }),
@@ -79,7 +93,7 @@ export class TenantSalesController {
     const user = await requireTenantUser(this.database, request);
     requireFeature(user, "core.erp");
     const of = await listRecords(this.database, TABLES.sales, user.tenantId);
-    return { customers: of("customer").reverse(), quotations: of("quotation"), orders: of("order"), deliveries: of("delivery") };
+    return { customers: of("customer").reverse(), quotations: of("quotation"), orders: of("order"), deliveries: of("delivery"), priceLists: of("price_list") };
   }
 
   /** Create or replace one record. New records get the next number in their series. */

@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { useMemo } from "react";
 import { moduleEnabled } from "@/lib/entitlements";
+import { syncClock } from "@/lib/utils";
 
 /** Roles from architecture §5.1. Switchable in the user menu to demo RBAC. */
 export type RoleKey = "owner" | "manager" | "production" | "store" | "accountant" | "sales";
@@ -97,6 +98,8 @@ interface AppState {
   sidebarCollapsed: boolean;
   lang: "en" | "hi";
   notifications: Notification[];
+  /** Alerts (lib/alerts.ts) this user has already opened. */
+  readAlerts: string[];
   setRole: (r: RoleKey) => void;
   signIn: (r: RoleKey, session?: TenantSession | null) => void;
   setSession: (session: TenantSession) => void;
@@ -125,6 +128,7 @@ export const useApp = create<AppState>()(
       sidebarCollapsed: false,
       lang: "en",
       notifications: seedNotifications,
+      readAlerts: [],
       // An API session's role comes from the server; it cannot be switched locally.
       setRole: (role) => set((s) => (s.session ? {} : { role })),
       signIn: (role, session = null) => set({ role, session, signedIn: true }),
@@ -133,7 +137,7 @@ export const useApp = create<AppState>()(
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setLang: (lang) => set({ lang }),
       markAllRead: () => set((s) => ({ notifications: s.notifications.map((n) => ({ ...n, read: true })) })),
-      markRead: (id) => set((s) => ({ notifications: s.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) })),
+      markRead: (id) => set((s) => ({ readAlerts: s.session ? [...new Set([...s.readAlerts, id])].slice(-500) : s.readAlerts, notifications: s.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) })),
       pushNotification: (n) =>
         set((s) => ({
           notifications: [
@@ -142,9 +146,13 @@ export const useApp = create<AppState>()(
           ],
         })),
     }),
-    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, signedIn: s.signedIn, session: s.session, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang }) },
+    { name: "factory-erp-app", partialize: (s) => ({ role: s.role, signedIn: s.signedIn, session: s.session, sidebarCollapsed: s.sidebarCollapsed, lang: s.lang, readAlerts: s.readAlerts }) },
   ),
 );
+
+// A signed-in company works on the real date; demo sign-ins keep the sample data's date.
+syncClock(!!useApp.getState().session);
+useApp.subscribe((s) => syncClock(!!s.session));
 
 /** Features enabled for the signed-in tenant, or null for demo sign-ins (no tenant limits). */
 export const useFeatures = () => useApp((s) => s.session?.features ?? null);

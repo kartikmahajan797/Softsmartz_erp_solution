@@ -14,6 +14,9 @@ export interface TenantUserIdentity {
   tenantId: string;
   tenantStatus: string;
   features: string[];
+  /** Where the request came from, for the audit trail. */
+  ip?: string;
+  device?: string;
 }
 
 /** The signed-in tenant user, from the session cookie. Throws 401 when there is no valid session. */
@@ -38,6 +41,8 @@ export async function requireTenantUser(database: Database, request: RequestWith
     tenantId: row.tenant_id,
     tenantStatus: row.tenant_status,
     features: await tenantFeatures(database.pool, row.plan, row.overrides),
+    ip: request.ip,
+    device: String(request.headers?.["user-agent"] ?? "").slice(0, 200),
   };
 }
 

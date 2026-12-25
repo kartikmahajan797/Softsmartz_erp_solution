@@ -102,7 +102,7 @@ export default function EinvoicePage() {
             <Button size="xs" variant="subtle" onClick={(e) => { e.stopPropagation(); setVehicle(r.vehicle); setVehicleFor(r); }}>
               <Truck className="!size-3" /> Vehicle
             </Button>
-            <Button size="xs" variant="danger" onClick={(e) => { e.stopPropagation(); cancelEway(r.id); toast(`e-Way bill ${r.number} cancelled`); }}>
+            <Button size="xs" variant="danger" onClick={(e) => { e.stopPropagation(); if (live && !window.confirm(`Mark e-way bill ${r.number} as cancelled? Cancel it on the government portal first.`)) return; cancelEway(r.id).then(() => toast(`e-Way bill ${r.number} cancelled`), (x) => toast.error(x instanceof Error ? x.message : "Could not cancel")); }}>
               Cancel
             </Button>
           </div>
@@ -144,7 +144,7 @@ export default function EinvoicePage() {
             }
             bodyClassName="space-y-1.5 py-3 text-sm"
           >
-            {live ? <p className="text-ink-2">Not connected. IRNs and e-way bills cannot be generated until a GST provider (GSP) account is set up.</p> : <>
+            {live ? <p className="text-ink-2">No GST provider (GSP) is connected. Open an invoice to download its JSON for the government portal, then record the IRN or e-way bill number.</p> : <>
             <div className="flex justify-between"><span className="text-ink-3">Provider</span><span>GSP (buy, not build)</span></div>
             <div className="flex justify-between"><span className="text-ink-3">GSTIN</span><span className="font-mono text-xs">27AAKCS4821M1Z5</span></div>
             <div className="flex justify-between"><span className="text-ink-3">IRP status</span><span className="flex items-center gap-1 text-warning"><span className="size-2 rounded-full bg-warning" /> Degraded (slow)</span></div>
@@ -204,7 +204,7 @@ export default function EinvoicePage() {
             </p>
           </RT.Content>
         </RT.Root>
-        <p className="text-xs text-ink-3">Last queue run {formatDateTime("2026-10-02T13:55:00")} · GST rules are config-driven and reviewed quarterly with the CA.</p>
+        {!live && <p className="text-xs text-ink-3">Last queue run {formatDateTime("2026-10-02T13:55:00")} · GST rules are config-driven and reviewed quarterly with the CA.</p>}
       </div>
 
       <Dialog
@@ -220,9 +220,7 @@ export default function EinvoicePage() {
               variant="primary"
               onClick={() => {
                 if (!/^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{0,3}\s?\d{3,4}$/i.test(vehicle.trim())) return toast.error("Enter a valid vehicle number");
-                updateEwayVehicle(vehicleFor!.id, vehicle.toUpperCase());
-                toast.success("Vehicle updated on e-way bill");
-                setVehicleFor(null);
+                updateEwayVehicle(vehicleFor!.id, vehicle.toUpperCase()).then(() => { toast.success("Vehicle updated"); setVehicleFor(null); }, (x) => toast.error(x instanceof Error ? x.message : "Could not update"));
               }}
             >
               Update

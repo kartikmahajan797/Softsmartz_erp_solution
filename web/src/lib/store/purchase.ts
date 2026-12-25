@@ -279,7 +279,7 @@ const seedBills: PurchaseBill[] = [
 /* ---------------- Store ---------------- */
 
 /** Fields entered when creating or editing a vendor. */
-export type VendorInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays" | "type"> & { msme?: boolean };
+export type VendorInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays" | "type" | "address" | "pincode" | "email"> & { msme?: boolean };
 
 type Kind = "vendor" | "requisition" | "order" | "receipt" | "bill";
 

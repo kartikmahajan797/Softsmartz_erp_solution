@@ -1,5 +1,8 @@
+"use client";
+
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { useTr } from "@/lib/hindi";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "subtle" | "link";
 type Size = "xs" | "sm" | "md" | "lg" | "icon" | "icon-sm";
@@ -30,9 +33,10 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant = "secondary", size = "md", type = "button", ...props },
+  { className, variant = "secondary", size = "md", type = "button", children, ...props },
   ref,
 ) {
+  const tr = useTr();
   return (
     <button
       ref={ref}
@@ -45,7 +49,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
         className,
       )}
       {...props}
-    />
+    >
+      {tr(children)}
+    </button>
   );
 });
 

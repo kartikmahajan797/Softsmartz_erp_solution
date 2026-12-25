@@ -1,4 +1,7 @@
+"use client";
+
 import { cn } from "@/lib/utils";
+import { useTr } from "@/lib/hindi";
 
 export type Tone = "success" | "warning" | "danger" | "info" | "progress" | "neutral" | "brand";
 
@@ -100,10 +103,11 @@ const STATUS: Record<string, { tone: Tone; label: string }> = {
 };
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
+  const tr = useTr();
   const s = STATUS[status] ?? { tone: "neutral" as Tone, label: status.replace(/_/g, " ") };
   return (
     <Badge tone={s.tone} className={className}>
-      {s.label}
+      {tr(s.label)}
     </Badge>
   );
 }

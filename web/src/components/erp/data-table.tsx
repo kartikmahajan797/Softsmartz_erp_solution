@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronsUpDown, Inbox } from "lucide-react";
 import { Checkbox } from "@/components/ui/form";
 import { cn } from "@/lib/utils";
+import { useTr } from "@/lib/hindi";
 
 export interface Column<T> {
   key: string;
@@ -53,6 +54,7 @@ export function DataTable<T extends { id: string }>({
   dense?: boolean;
   footer?: boolean;
 }) {
+  const tr = useTr();
   const router = useRouter();
   const [collapsed, setCollapsed] = React.useState<string[]>([]);
   const sel = selected ?? [];
@@ -94,7 +96,7 @@ export function DataTable<T extends { id: string }>({
               onSort!(active ? (sort!.dir === "asc" ? { key: c.key, dir: "desc" } : null) : { key: c.key, dir: "asc" })
             }
           >
-            {c.header}
+            {tr(c.header)}
             {active ? (
               sort!.dir === "asc" ? <ArrowUp className="size-3 text-primary-600" /> : <ArrowDown className="size-3 text-primary-600" />
             ) : (
@@ -102,7 +104,7 @@ export function DataTable<T extends { id: string }>({
             )}
           </button>
         ) : (
-          c.header
+          tr(c.header)
         )}
       </th>
     );

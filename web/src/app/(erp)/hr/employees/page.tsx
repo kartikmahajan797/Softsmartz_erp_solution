@@ -111,7 +111,7 @@ export default function EmployeesPage() {
           { label: "Headcount", value: active.length, hint: `${active.filter((e) => e.department === "Production").length} in production`, filter: "active" },
           { label: "On shift now", value: active.filter(onShift).length, hint: "Shift A · clocked in, not out", tone: "success", filter: "onshift" },
           { label: "Contract labour", value: active.filter((e) => e.type === "contract").length, hint: `${new Set(active.map((e) => e.agency).filter(Boolean)).size} agencies · CLRA register`, tone: "warning", filter: "contract" },
-          { label: "Attrition (12 mo)", value: `${attrition.toFixed(1)}%`, hint: `${exitedYear} exit${exitedYear === 1 ? "" : "s"} since Oct 2025`, tone: attrition > 10 ? "danger" : "default", filter: "exited" },
+          { label: "Attrition (12 mo)", value: `${attrition.toFixed(1)}%`, hint: `${exitedYear} exit${exitedYear === 1 ? "" : "s"} since ${formatDate(yearAgo)}`, tone: attrition > 10 ? "danger" : "default", filter: "exited" },
         ]}
         filters={[
           { key: "active", label: "Active", group: "s", test: isActive },

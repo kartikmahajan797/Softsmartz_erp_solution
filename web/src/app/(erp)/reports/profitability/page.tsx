@@ -3,7 +3,6 @@
 import * as React from "react";
 import Link from "next/link";
 import { ChevronRight, Download, Lock } from "lucide-react";
-import { toast } from "sonner";
 import { Breadcrumbs } from "@/components/erp/control-panel";
 import { EmptyState } from "@/components/erp/form-view";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -12,6 +11,9 @@ import { itemById, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { type SalesOrder, useSales } from "@/lib/store/sales";
 import { cn, formatINR, formatLakh, formatNum } from "@/lib/utils";
+import { type Bom, type JobCard, useMfg, woCosting, type WorkOrder } from "@/lib/store/manufacturing";
+import type { WorkCentre } from "@/lib/data/masters";
+import { downloadXlsx } from "@/lib/xlsx";
 
 /**
  * Order costing (FR-MF-06, US-5). Actuals would come from cost entries per work order;
@@ -60,20 +62,74 @@ function costOf(so: SalesOrder) {
   };
 }
 
+type OrderCost = ReturnType<typeof costOf>;
+
+/** A company's order cost from its own work orders: material issued, job-card time and rejects, for the quantity delivered. */
+function liveCostOf(so: SalesOrder, m: { wos: WorkOrder[]; boms: Bom[]; jcs: JobCard[]; wcs: WorkCentre[] }): OrderCost {
+  const el = { mat: [0, 0], lab: [0, 0], ovh: [0, 0], scrap: [0, 0] };
+  let revenue = 0;
+  let qty = 0;
+  let made = 0;
+  let rejected = 0;
+  so.lines.forEach((l) => {
+    const q = l.invoiced || l.delivered;
+    revenue += q * l.rate * (1 - l.discountPct / 100);
+    qty += q;
+    const mine = m.wos.filter((w) => w.soId === so.id && w.itemId === l.itemId && w.produced > 0 && m.boms.some((b) => b.id === w.bomId));
+    const produced = mine.reduce((a, w) => a + w.produced, 0);
+    if (!produced) {
+      // Bought in, or made without a linked work order: only the item's cost is known.
+      const it = itemById(l.itemId);
+      el.mat[0] += q * it.standardCost;
+      el.mat[1] += q * (it.avgCost || it.standardCost);
+      return;
+    }
+    const share = Math.min(1, q / produced);
+    mine.forEach((w) => {
+      const c = woCosting(w, m.boms, m.jcs, m.wcs);
+      ([["mat", "material"], ["lab", "labour"], ["ovh", "overhead"], ["scrap", "scrap"]] as const).forEach(([k, f]) => {
+        el[k][0] += c.standard[f] * share;
+        el[k][1] += c.actual[f] * share;
+      });
+      el.mat[0] += (c.standard.jobwork - c.standard.byproduct) * share;
+      el.mat[1] += (c.actual.jobwork - c.actual.byproduct) * share;
+      made += w.produced;
+      rejected += w.rejected;
+    });
+  });
+  const std = el.mat[0] + el.lab[0] + el.ovh[0] + el.scrap[0];
+  const actual = el.mat[1] + el.lab[1] + el.ovh[1] + el.scrap[1];
+  const margin = revenue - actual;
+  return {
+    revenue, qty, std, actual, margin, marginPct: revenue ? (margin / revenue) * 100 : 0,
+    rows: [["Material", el.mat], ["Labour", el.lab], ["Overhead", el.ovh], ["Scrap", el.scrap]].map(([k, v]) => ({ k: k as string, std: (v as number[])[0], act: (v as number[])[1] })),
+    scrapPct: made + rejected ? Math.round((rejected / (made + rejected)) * 1000) / 10 : 0,
+  };
+}
+
 export default function ProfitabilityPage() {
   const role = useRole();
   const orders = useSales((s) => s.orders);
+  const live = useSales((s) => s.mode === "api");
+  const wos = useMfg((s) => s.wos);
+  const boms = useMfg((s) => s.boms);
+  const jcs = useMfg((s) => s.jcs);
+  const wcs = useMfg((s) => s.wcs);
   const [open, setOpen] = React.useState<string[]>(["so7"]);
 
   const rows = orders
     .filter((o) => o.lines.some((l) => l.delivered > 0))
-    .map((o) => ({ o, c: costOf(o) }))
+    .map((o) => ({ o, c: live ? liveCostOf(o, { wos, boms, jcs, wcs }) : costOf(o) }))
     .sort((a, b) => a.c.marginPct - b.c.marginPct);
 
   const tot = rows.reduce(
     (a, { c }) => ({ revenue: a.revenue + c.revenue, actual: a.actual + c.actual, std: a.std + c.std }),
     { revenue: 0, actual: 0, std: 0 },
   );
+  const exportExcel = () => downloadXlsx("order-profitability.xlsx", [
+    ["Order", "Customer", "Quantity", "Invoiced value", "Material", "Labour", "Overhead", "Scrap", "Actual cost", "Standard cost", "Margin", "Margin %"],
+    ...rows.map(({ o, c }) => [o.number, partyById(o.customerId).name, c.qty, ...[c.revenue, ...c.rows.map((r) => r.act), c.actual, c.std, c.margin, c.marginPct].map((n) => Math.round(n * 100) / 100)]),
+  ], "Order profitability");
   const maxRev = Math.max(...rows.map((r) => r.c.revenue), 1);
 
   return (
@@ -82,8 +138,8 @@ export default function ProfitabilityPage() {
         <Breadcrumbs items={[{ label: "Reports", href: "/reports" }, { label: "Order profitability" }]} />
         {role.seesCost && (
           <div className="ml-auto flex gap-2">
-            <Button onClick={() => toast.success("order-profitability.xlsx exported")}><Download /> Excel</Button>
-            <Button onClick={() => toast.success("order-profitability.pdf exported")}><Download /> PDF</Button>
+            <Button onClick={exportExcel}><Download /> Excel</Button>
+            <Button onClick={() => window.print()}><Download /> PDF</Button>
           </div>
         )}
       </div>
@@ -95,8 +151,8 @@ export default function ProfitabilityPage() {
           <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-line bg-surface shadow-xs md:grid-cols-4">
             <Stat l="Invoiced value" v={formatLakh(tot.revenue)} s={`${rows.length} orders with deliveries`} />
             <Stat l="Actual cost" v={formatLakh(tot.actual)} s={`Standard ${formatLakh(tot.std)}`} />
-            <Stat l="Margin" v={formatLakh(tot.revenue - tot.actual)} s={`${(((tot.revenue - tot.actual) / tot.revenue) * 100).toFixed(1)}% of invoiced value`} tone="text-success" />
-            <Stat l="Cost variance" v={formatLakh(tot.actual - tot.std)} s={`${(((tot.actual - tot.std) / tot.std) * 100).toFixed(1)}% over standard`} tone={tot.actual > tot.std ? "text-danger" : "text-success"} />
+            <Stat l="Margin" v={formatLakh(tot.revenue - tot.actual)} s={`${(tot.revenue ? ((tot.revenue - tot.actual) / tot.revenue) * 100 : 0).toFixed(1)}% of invoiced value`} tone="text-success" />
+            <Stat l="Cost variance" v={formatLakh(tot.actual - tot.std)} s={`${(tot.std ? ((tot.actual - tot.std) / tot.std) * 100 : 0).toFixed(1)}% over standard`} tone={tot.actual > tot.std ? "text-danger" : "text-success"} />
           </div>
 
           <section className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
@@ -125,7 +181,7 @@ export default function ProfitabilityPage() {
                 <tbody>
                   {rows.map(({ o, c }) => {
                     const isOpen = open.includes(o.id);
-                    const varPct = ((c.actual - c.std) / c.std) * 100;
+                    const varPct = c.std ? ((c.actual - c.std) / c.std) * 100 : 0;
                     return (
                       <React.Fragment key={o.id}>
                         <tr className={cn("cursor-pointer border-t border-line hover:bg-surface-2", isOpen && "bg-surface-2")} onClick={() => setOpen((x) => (x.includes(o.id) ? x.filter((y) => y !== o.id) : [...x, o.id]))}>
@@ -149,9 +205,9 @@ export default function ProfitabilityPage() {
                           </td>
                           <td className="px-3 py-2">
                             <div className="relative h-3 rounded-sm bg-surface-3" style={{ width: `${(c.revenue / maxRev) * 100}%` }} title="Grey = invoiced value; colour = actual cost">
-                              <div className="absolute inset-y-0 left-0 flex overflow-hidden rounded-sm" style={{ width: `${(c.actual / c.revenue) * 100}%` }}>
+                              <div className="absolute inset-y-0 left-0 flex overflow-hidden rounded-sm" style={{ width: `${Math.min(100, c.revenue ? (c.actual / c.revenue) * 100 : 0)}%` }}>
                                 {c.rows.map((r, i) => (
-                                  <div key={r.k} style={{ width: `${(r.act / c.actual) * 100}%` }} className={["bg-primary-600", "bg-primary-500/60", "bg-accent-500", "bg-danger"][i]} />
+                                  <div key={r.k} style={{ width: `${c.actual ? (r.act / c.actual) * 100 : 0}%` }} className={["bg-primary-600", "bg-primary-500/60", "bg-accent-500", "bg-danger"][i]} />
                                 ))}
                               </div>
                             </div>

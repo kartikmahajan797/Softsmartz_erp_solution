@@ -11,7 +11,10 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/form";
 import { Sheet } from "@/components/ui/overlay";
 import { type AuditEntry, useAdmin, verifyChain } from "@/lib/store/admin";
-import { cn, formatDate, formatDateTime } from "@/lib/utils";
+import { cn, formatDate, formatDateTime, TODAY, formatNum } from "@/lib/utils";
+import { addDays, localDateTime } from "@/lib/platform-clock";
+import { useApp } from "@/lib/store/app";
+import { tenantApi } from "@/lib/tenant-sync";
 
 const ACTION: Record<AuditEntry["action"], { tone: Tone; label: string }> = {
   create: { tone: "info", label: "Create" },
@@ -32,8 +35,34 @@ const RANGES = [
   { key: "7d", label: "Last 7 days" },
 ];
 
+/** "Chrome on Windows" from a browser's user-agent text. */
+function deviceName(ua: string) {
+  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "";
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return [browser, os].filter(Boolean).join(" on ") || "Unknown device";
+}
+
 export default function AuditLogPage() {
-  const audit = useAdmin((s) => s.audit);
+  const demoAudit = useAdmin((s) => s.audit);
+  const live = useApp((s) => !!s.session);
+  const [remote, setRemote] = React.useState<{ entries: AuditEntry[]; total: number } | null>(null);
+  const [failed, setFailed] = React.useState("");
+  const audit = live ? remote?.entries ?? [] : demoAudit;
+  const loadMore = React.useCallback(async (before?: number) => {
+    try {
+      const page = await tenantApi<{ entries: AuditEntry[]; total: number }>("workspace", `/audit${before ? `?before=${before}` : ""}`);
+      const entries = page.entries.map((e) => ({ ...e, id: String(e.seq), at: localDateTime(new Date(e.at)), device: deviceName(e.device) }));
+      setRemote((r) => ({ total: page.total, entries: before && r ? [...r.entries, ...entries] : entries }));
+      setFailed("");
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : "Could not load the audit log");
+    }
+  }, []);
+  React.useEffect(() => {
+    if (!live) return;
+    const t = setTimeout(() => void loadMore(), 0);
+    return () => clearTimeout(t);
+  }, [live, loadMore]);
   const [q, setQ] = React.useState("");
   const [user, setUser] = React.useState("");
   const [mod, setMod] = React.useState("");
@@ -47,9 +76,9 @@ export default function AuditLogPage() {
 
   const rows = audit.filter((a) => {
     const day = a.at.slice(0, 10);
-    if (range === "today" && day !== "2026-10-02") return false;
-    if (range === "yesterday" && day !== "2026-10-01") return false;
-    if (range === "7d" && day < "2026-09-26") return false;
+    if (range === "today" && day !== TODAY) return false;
+    if (range === "yesterday" && day !== addDays(TODAY, -1)) return false;
+    if (range === "7d" && day < addDays(TODAY, -6)) return false;
     if (user && a.user !== user) return false;
     if (mod && a.module !== mod) return false;
     if (action && a.action !== action) return false;
@@ -60,6 +89,10 @@ export default function AuditLogPage() {
 
   const runVerify = () => {
     setVerify("running");
+    if (live) {
+      tenantApi<{ ok: boolean; checked: number; brokenAt?: number }>("workspace", "/audit/verify").then(setVerify, (e) => { setVerify("idle"); toast.error(e instanceof Error ? e.message : "Could not check the audit log"); });
+      return;
+    }
     setTimeout(() => setVerify(verifyChain(audit)), 1100);
   };
 
@@ -70,7 +103,7 @@ export default function AuditLogPage() {
     el.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     el.download = "audit-log.csv";
     el.click();
-    toast.success(`Exported ${rows.length} audit entries`, { description: "Export itself is recorded in the audit log" });
+    toast.success(`Exported ${rows.length} audit entries`);
   };
 
   const columns: Column<AuditEntry>[] = [
@@ -115,14 +148,14 @@ export default function AuditLogPage() {
     >
       <div className="mx-auto max-w-[1280px]">
         <div className="mb-4 grid gap-3 sm:grid-cols-3">
-          <Stat label="Entries retained" value="48,229" hint="Since go-live · 01-Apr-2026" />
-          <Stat label="Today" value={String(audit.filter((a) => a.at.startsWith("2026-10-02")).length)} hint="Across 6 users and 3 terminals" />
-          <Stat label="Retention" value="8 years" hint="Insert-only · monthly partitions" />
+          <Stat label="Entries retained" value={live ? formatNum(remote?.total ?? 0) : "48,229"} hint={live ? "Since the audit log was turned on" : "Since go-live · 01-Apr-2026"} />
+          <Stat label="Today" value={String(audit.filter((a) => a.at.startsWith(TODAY)).length)} hint={live ? `By ${new Set(audit.filter((a) => a.at.startsWith(TODAY)).map((a) => a.user)).size} user(s)` : "Across 6 users and 3 terminals"} />
+          <Stat label="Retention" value={live ? "Permanent" : "8 years"} hint="Entries cannot be edited" />
         </div>
 
         {verify === "running" && (
           <div className="mb-4 flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-3 text-sm shadow-xs">
-            <Loader2 className="size-4 animate-spin text-primary-600" /> Recomputing SHA-256 chain across all partitions…
+            <Loader2 className="size-4 animate-spin text-primary-600" /> Checking every entry…
           </div>
         )}
         {typeof verify === "object" && (
@@ -131,7 +164,7 @@ export default function AuditLogPage() {
             <div className="flex-1">
               <div className={cn("font-semibold", verify.ok ? "text-success" : "text-danger")}>{verify.ok ? "Chain intact — no tampering detected" : `Chain broken at entry #${verify.brokenAt}`}</div>
               <div className="mt-0.5 text-ink-2">
-                {verify.ok ? `Verified ${verify.checked} recent entries plus 48,209 archived entries against anchored checkpoints. Checked ${formatDate("2026-10-02")} by you.` : "Contact support immediately — the log has been altered outside the application."}
+                {verify.ok ? `Verified ${formatNum(verify.checked)} entries. Checked ${formatDate(TODAY)} by you.` : "Contact support immediately — the log has been altered outside the application."}
               </div>
             </div>
             <button onClick={() => setVerify("idle")} className="rounded p-1 text-ink-3 hover:bg-white/60" aria-label="Dismiss"><X className="size-4" /></button>
@@ -162,7 +195,11 @@ export default function AuditLogPage() {
             {filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setUser(""); setMod(""); setAction(""); setRange("all"); }}>Clear</Button>}
             <span className="ml-auto text-xs text-ink-3 tabular">{rows.length} entries</span>
           </div>
+          {failed && <p className="px-4 py-3 text-sm text-danger">{failed}</p>}
           <DataTable rows={rows} columns={columns} selectable={false} onRowClick={setOpen} />
+          {live && remote && remote.entries.length < remote.total && (
+            <div className="border-t border-line p-3 text-center"><Button size="sm" onClick={() => void loadMore(remote.entries.at(-1)!.seq)}>Load older entries</Button></div>
+          )}
         </div>
       </div>
 

@@ -10,7 +10,7 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Sheet } from "@/components/ui/overlay";
-import { type AiEnquiry, AI_NOW, ENQUIRY_STAGES, type EnquiryStatus, useAi } from "@/lib/store/ai";
+import { type AiEnquiry, aiNow, ENQUIRY_STAGES, type EnquiryStatus, useAi } from "@/lib/store/ai";
 import { formatDate, formatDateTime, formatINR0, formatLakh } from "@/lib/utils";
 
 const SOURCE: Record<AiEnquiry["source"], { label: string; icon: React.ReactNode }> = {
@@ -39,7 +39,7 @@ export default function EnquiryInboxPage() {
   const [adding, setAdding] = React.useState(false);
   const open = enquiries.find((e) => e.id === openId) ?? null;
 
-  const today = AI_NOW.slice(0, 10);
+  const today = aiNow().slice(0, 10);
   const openPipeline = enquiries.filter((e) => e.status !== "won" && e.status !== "lost");
   const closed = enquiries.filter((e) => e.status === "won" || e.status === "lost");
   const winRate = closed.length ? Math.round((enquiries.filter((e) => e.status === "won").length / closed.length) * 100) : 0;
@@ -88,7 +88,7 @@ export default function EnquiryInboxPage() {
                 <span className="flex items-center gap-1">{SOURCE[e.source].icon} {SOURCE[e.source].label}</span>
                 <span className="tabular font-medium text-ink">{formatLakh(e.estValue)}</span>
               </div>
-              <div className="text-2xs text-ink-3">Needed by {formatDate(e.requiredBy)} · {e.number}</div>
+              <div className="text-2xs text-ink-3">Needed by {e.requiredBy ? formatDate(e.requiredBy) : "—"} · {e.number}</div>
             </div>
           ),
         }}
@@ -120,6 +120,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 function EnquiryPanel({ e, onClose }: { e: AiEnquiry; onClose: () => void }) {
   const update = useAi((s) => s.updateEnquiry);
+  const isLive = useAi((s) => s.mode === "api");
   const router = useRouter();
   const [losing, setLosing] = React.useState(false);
   const [reason, setReason] = React.useState("Price");
@@ -155,7 +156,8 @@ function EnquiryPanel({ e, onClose }: { e: AiEnquiry; onClose: () => void }) {
             {e.status === "new" && <Button onClick={() => move("qualified", `${e.company} qualified`)}>Qualify</Button>}
             {e.status !== "quoted" && <Button onClick={() => move("quoted", "Marked as quoted")}>Mark quoted</Button>}
             {e.status === "quoted" && <Button onClick={() => move("won", `${e.company} won`)}>Mark won</Button>}
-            {!e.quotationNumber && <Button variant="primary" onClick={draftQuote}><Sparkles /> Draft quotation with AI</Button>}
+            {isLive && !e.quotationNumber && <Button variant="primary" onClick={() => router.push("/sales/quotations/new")}>Make a quotation</Button>}
+            {!isLive && !e.quotationNumber && <Button variant="primary" onClick={draftQuote}><Sparkles /> Draft quotation with AI</Button>}
           </>
         )
       }
@@ -185,12 +187,12 @@ function EnquiryPanel({ e, onClose }: { e: AiEnquiry; onClose: () => void }) {
           <Row label="Specification">{e.spec}</Row>
           <Row label="Quantity">{e.qty.toLocaleString("en-IN")} {e.uom}</Row>
           {e.targetPrice !== undefined && <Row label="Target price">{formatINR0(e.targetPrice)} / unit</Row>}
-          <Row label="Needed by">{formatDate(e.requiredBy)}</Row>
+          <Row label="Needed by">{e.requiredBy ? formatDate(e.requiredBy) : "—"}</Row>
           <Row label="Est. value"><span className="tabular font-medium">{formatINR0(e.estValue)}</span></Row>
           <Row label="Source">
             <span className="flex items-center gap-1.5">
               {SOURCE[e.source].icon} {SOURCE[e.source].label}
-              {e.callId && <Link href={`/ai/calls/${e.callId}`} className="ml-1 text-primary-700 hover:underline">Listen to call →</Link>}
+              {e.callId && <Link href={`/ai/calls/${e.callId}`} className="ml-1 text-primary-700 hover:underline">Open call →</Link>}
             </span>
           </Row>
           {e.quotationNumber && <Row label="Quotation"><Link href="/sales/quotations" className="font-mono text-primary-700 hover:underline">{e.quotationNumber}</Link></Row>}
@@ -259,7 +261,7 @@ function AddEnquiryDialog({ onClose, onCreated }: { onClose: () => void; onCreat
       source: f.source, company: f.company.trim(), contact: f.contact.trim(), phone: f.phone.trim(), email: f.email.trim() || undefined,
       city: f.city.trim(), product: f.product.trim(), spec: f.spec.trim() || "—", qty: Number(f.qty), uom: f.uom, requiredBy: f.requiredBy,
       status: "new", score: 50, aiNote: "Added manually — the AI will score it once the requirement is reviewed.",
-      estValue: Number(f.estValue) || 0, assignedTo: "Neha Kulkarni",
+      estValue: Number(f.estValue) || 0, assignedTo: useAi.getState().mode === "api" ? "" : "Neha Kulkarni",
     });
     toast.success("Enquiry added");
     onClose();

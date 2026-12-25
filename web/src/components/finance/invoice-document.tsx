@@ -5,6 +5,7 @@ import { useApp } from "@/lib/store/app";
 import { type Invoice, invTotals, useFinance } from "@/lib/store/finance";
 import { useSettings } from "@/lib/store/settings";
 import { amountInWords, cn, formatDate, formatDateTime, formatINR, formatNum } from "@/lib/utils";
+import { Qr, useTemplate } from "@/components/documents/print-document";
 
 /** Deterministic QR-like placeholder drawn from the IRN (the real one is the IRP-signed QR). */
 export function QrPlaceholder({ seed, size = 96 }: { seed: string; size?: number }) {
@@ -44,10 +45,10 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
   const sample = useSettings((s) => s.profile);
   const tenant = useApp((s) => s.session?.tenant);
   const live = useFinance((s) => s.mode === "api");
-  // The settings profile is sample data. A tenant's invoice carries its own registered details, and leaves
-  // out what we do not hold yet (street address, contact, bank account) rather than print someone else's.
+  const tpl = useTemplate("invoice");
+  // A company's invoice carries its registered name and GSTIN, plus whatever it has filled in under Settings.
   const profile = live
-    ? { legalName: company.name, address: [tenant?.city, company.state].filter(Boolean).join(", "), gstin: company.gstin, pan: company.gstin.slice(2, 12), contact: "", bank: null, brandColour: sample.brandColour, invoiceFooter: "" }
+    ? { legalName: company.name, address: sample.address ? [sample.address, sample.city, sample.pincode].filter(Boolean).join(", ") : [tenant?.city, company.state].filter(Boolean).join(", "), gstin: company.gstin, pan: company.gstin.slice(2, 12), contact: [sample.email, sample.phone].filter(Boolean).join(" · "), bank: sample.bankAccount ? { name: sample.bankName, account: sample.bankAccount, ifsc: sample.ifsc } : null, brandColour: tpl.brandColour, invoiceFooter: tpl.terms || sample.invoiceFooter }
     : { ...sample, contact: `${sample.email} · ${sample.phone}`, bank: { name: sample.bankName, account: sample.bankAccount, ifsc: sample.ifsc } };
   const initials = profile.legalName.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   const party = partyById(inv.customerId);
@@ -55,7 +56,7 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
   const draft = inv.status === "draft";
 
   return (
-    <article className="relative mx-auto max-w-[860px] overflow-hidden rounded-lg border border-line bg-white text-[12.5px] text-ink shadow-sm">
+    <article data-print-area className="relative mx-auto max-w-[860px] overflow-hidden rounded-lg border border-line bg-white text-[12.5px] text-ink shadow-sm">
       {draft && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <span className="-rotate-12 text-[88px] font-bold tracking-widest text-ink/5">DRAFT</span>
@@ -130,7 +131,7 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
             )}
           </div>
           {inv.irnStatus === "irn_generated" ? (
-            <QrPlaceholder seed={inv.irn ?? inv.number} />
+            live ? (inv.signedQr ? <Qr text={inv.signedQr} size={120} label="Signed e-invoice QR code" /> : <div className="flex size-24 items-center justify-center rounded border border-dashed border-line-strong p-1 text-center text-2xs text-ink-3">QR is on the portal printout</div>) : <QrPlaceholder seed={inv.irn ?? inv.number} />
           ) : (
             <div className="flex size-24 items-center justify-center rounded border border-dashed border-line-strong text-center text-2xs text-ink-3">QR after IRN</div>
           )}

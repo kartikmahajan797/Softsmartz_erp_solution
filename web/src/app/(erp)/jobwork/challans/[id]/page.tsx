@@ -17,6 +17,7 @@ import { freeQty, useInventory } from "@/lib/store/inventory";
 import { ALERT_DAYS, type Challan, type ChallanLine, challanState, dueDate, pendingQty, useJobwork } from "@/lib/store/jobwork";
 import { usePurchase } from "@/lib/store/purchase";
 import { cn, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
+import { PrintJobworkChallan } from "@/components/documents/print-document";
 
 const STEPS = [
   { key: "draft", label: "Draft" },
@@ -57,6 +58,7 @@ export default function ChallanPage() {
   const [draftEdit, setDraftEdit] = React.useState<Draft | null>(null);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [receiveOpen, setReceiveOpen] = React.useState(false);
+  const [printing, setPrinting] = React.useState(false);
   const [ewayNumberEdit, setEwayNumberEdit] = React.useState<string | null>(null);
   const [ewayValidTillEdit, setEwayValidTillEdit] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -184,12 +186,13 @@ export default function ChallanPage() {
   ) : (
     <>
       {c!.status !== "closed" && <Button variant="primary" onClick={() => setReceiveOpen(true)}><PackageOpen /> Receive processed goods</Button>}
-      <Button onClick={() => toast.info("Delivery challan PDF generation is not connected yet")}><Printer /> Print challan</Button>
+      <Button onClick={() => setPrinting(true)}><Printer /> Print challan</Button>
       <Button variant="ghost" onClick={() => toast.info("WhatsApp delivery is not connected yet")}><MessageCircle /> WhatsApp</Button>
     </>
   );
 
-  return (
+  return (<>
+    {printing && c && <PrintJobworkChallan challan={c} onClose={() => setPrinting(false)} />}
     <FormPage
       crumbs={[{ label: "Job-work", href: "/jobwork/challans" }, { label: "Challans", href: "/jobwork/challans" }, { label: isNew ? "New" : c!.number }]}
       actions={actions}
@@ -509,7 +512,7 @@ export default function ChallanPage() {
         />
       )}
     </FormPage>
-  );
+  </>);
 }
 
 function ReceiveDialog({

@@ -1,5 +1,5 @@
 /*
- * Real wall clock for the super-admin console (the tenant ERP demo uses the fixed TODAY in lib/utils).
+ * Real wall clock for the super-admin console (the tenant ERP uses TODAY in lib/utils, which is fixed for demo sign-ins).
  * Values are local dates/times in the same "YYYY-MM-DD" / "YYYY-MM-DDTHH:mm:ss" shape the app already uses.
  */
 

@@ -15,6 +15,7 @@ import { itemById, items, partyById } from "@/lib/data/masters";
 import { useVendors } from "@/lib/store/purchase";
 import { useRole } from "@/lib/store/app";
 import { lowestVendor, quoteResponded, RFQ_STATUS, quoteTotal, type Rfq, type RfqLine, useRfq } from "@/lib/store/rfq";
+import { addDays } from "@/lib/platform-clock";
 import { cn, daysBetween, formatDate, formatINR, TODAY } from "@/lib/utils";
 
 
@@ -166,8 +167,8 @@ function NewRfqDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
   const vendors = useVendors().filter((p) => p.type.includes("vendor"));
   const buyable = items.filter((i) => i.type === "raw" || i.type === "consumable");
   const [title, setTitle] = React.useState("");
-  const [due, setDue] = React.useState("2026-10-07");
-  const [lines, setLines] = React.useState<RfqLine[]>([{ id: "l1", itemId: "", qty: 0, requiredBy: "2026-10-12" }]);
+  const [due, setDue] = React.useState(() => addDays(TODAY, 5));
+  const [lines, setLines] = React.useState<RfqLine[]>([{ id: "l1", itemId: "", qty: 0, requiredBy: addDays(TODAY, 10) }]);
   const [picked, setPicked] = React.useState<string[]>([]);
   const valid = title.trim() && lines.every((l) => l.itemId && l.qty > 0) && picked.length >= 2;
 
@@ -218,7 +219,7 @@ function NewRfqDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
               </div>
             ))}
           </div>
-          <Button variant="link" className="mt-2" onClick={() => setLines((ls) => [...ls, { id: `l${Date.now()}`, itemId: "", qty: 0, requiredBy: "2026-10-12" }])}><Plus /> Add item</Button>
+          <Button variant="link" className="mt-2" onClick={() => setLines((ls) => [...ls, { id: `l${Date.now()}`, itemId: "", qty: 0, requiredBy: addDays(TODAY, 10) }])}><Plus /> Add item</Button>
         </div>
         <div>
           <div className="mb-1.5 text-sm font-medium text-ink-2">Vendors to invite <span className="font-normal text-ink-3">({picked.length} selected)</span></div>

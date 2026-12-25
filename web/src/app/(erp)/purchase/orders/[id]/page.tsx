@@ -12,10 +12,13 @@ import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form"
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
 import { MsmeBadge, useItemName } from "@/components/inventory/shared";
 import { itemById, company, partyById } from "@/lib/data/masters";
-import { useRole } from "@/lib/store/app";
+import { ROLES, useRole } from "@/lib/store/app";
+import { useSettings } from "@/lib/store/settings";
 import { useInventory } from "@/lib/store/inventory";
-import { type POLine, type PurchaseOrder, PO_APPROVAL_LIMIT, poTotals, usePurchase, usePurchaseLoading, useVendors } from "@/lib/store/purchase";
+import { type POLine, type PurchaseOrder, poTotals, usePurchase, usePurchaseLoading, useVendors } from "@/lib/store/purchase";
 import { amountInWords, formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
+import { mayApprove, reasonFor, triggeredRules } from "@/lib/approvals";
+import { PrintPO } from "@/components/documents/print-document";
 
 const STEPS = [
   { key: "draft", label: "Draft" },
@@ -46,6 +49,7 @@ export default function PurchaseOrderPage() {
   const role = useRole();
   const name = useItemName();
   const items = useInventory((s) => s.items);
+  const rules = useSettings((s) => s.rules);
   const po = usePurchase((s) => s.orders.find((o) => o.id === id));
   const receipts = usePurchase((s) => s.receipts);
   const bills = usePurchase((s) => s.bills);
@@ -53,6 +57,7 @@ export default function PurchaseOrderPage() {
   const [d, setD] = React.useState<Draft>(() => (po ? { ...po } : blank()));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [cancelOpen, setCancelOpen] = React.useState(false);
+  const [printing, setPrinting] = React.useState(false);
   const vendors = useVendors().filter((p) => p.type.includes("vendor"));
   const loading = usePurchaseLoading();
 
@@ -70,7 +75,9 @@ export default function PurchaseOrderPage() {
   const showRates = role.key !== "store";
   const vendor = d.vendorId ? partyById(d.vendorId) : undefined;
   const totals = d.vendorId ? poTotals(d) : null;
-  const overLimit = !!totals && totals.total > PO_APPROVAL_LIMIT;
+  const triggered = triggeredRules(rules, "Purchase order", { amount: totals?.total ?? 0 });
+  const approval = { triggered, needed: triggered.length > 0, reason: triggered.map(reasonFor).join(" · "), approver: ROLES[triggered[0]?.approver ?? "owner"].label };
+  const overLimit = approval.needed;
 
   const setLine = (lid: string, patch: Partial<POLine>) => setD((x) => ({ ...x, lines: x.lines.map((l) => (l.id === lid ? { ...l, ...patch } : l)) }));
 
@@ -107,8 +114,8 @@ export default function PurchaseOrderPage() {
     const saved = save();
     if (!saved) return;
     if (overLimit) {
-      setPOStatus(saved.id, "pending_approval", role.user, `Sent for approval: ${formatINR(totals!.total)} exceeds the ${formatINR(PO_APPROVAL_LIMIT)} PO limit`, "system");
-      toast.warning("Sent for approval", { description: `Above the ${formatINR(PO_APPROVAL_LIMIT)} limit (FR-PL-04)` });
+      setPOStatus(saved.id, "pending_approval", role.user, `Sent for approval: ${approval.reason} (${formatINR(totals!.total)})`, "system");
+      toast.warning("Sent for approval", { description: approval.reason });
     } else {
       setPOStatus(saved.id, "approved", role.user, "Confirmed · within limit, auto-approved", "approved");
       toast.success("Purchase order approved");
@@ -137,13 +144,13 @@ export default function PurchaseOrderPage() {
         </>
       )}
       {po!.status === "pending_approval" &&
-        (role.approves ? (
+        (mayApprove(role.key, approval.triggered) ? (
           <>
             <Button variant="primary" onClick={() => { setPOStatus(po!.id, "approved", role.user, `Approved ${formatINR(poTotals(po!).total)}`, "approved"); toast.success("Purchase order approved", { description: "Vendor can now be sent the PO" }); }}>Approve</Button>
             <Button variant="danger" onClick={() => { setPOStatus(po!.id, "draft", role.user, "Approval rejected — returned to draft"); toast("Returned to draft"); }}>Reject</Button>
           </>
         ) : (
-          <span className="text-sm text-ink-3">Waiting for Owner approval</span>
+          <span className="text-sm text-ink-3">Waiting for approval by {approval.approver}</span>
         ))}
       {["approved", "partially_received"].includes(po!.status) && (
         <>
@@ -156,7 +163,7 @@ export default function PurchaseOrderPage() {
           <Button variant="ghost" size="icon" aria-label="More actions"><MoreHorizontal /></Button>
         </MenuTrigger>
         <MenuContent align="start">
-          <MenuItem icon={<Printer />} onSelect={() => toast.success("PO PDF generated (FR-PL-07)")}>Print PO</MenuItem>
+          <MenuItem icon={<Printer />} onSelect={() => setPrinting(true)}>Print PO</MenuItem>
           <MenuItem icon={<Mail />} onSelect={() => toast.success(`PO emailed to ${vendor?.name}`)}>Email to vendor</MenuItem>
           {po!.status === "partially_received" && (
             <MenuItem icon={<ClipboardList />} onSelect={() => { setPOStatus(po!.id, "closed", role.user, "Short-closed · balance quantity cancelled"); toast("PO short-closed"); }}>Short-close</MenuItem>
@@ -168,7 +175,8 @@ export default function PurchaseOrderPage() {
     </>
   );
 
-  return (
+  return (<>
+    {printing && po && <PrintPO po={po} onClose={() => setPrinting(false)} />}
     <FormPage
       crumbs={[{ label: "Purchase", href: "/purchase/orders" }, { label: "Purchase orders", href: "/purchase/orders" }, { label: isNew ? "New" : po!.number }]}
       actions={actions}
@@ -176,10 +184,10 @@ export default function PurchaseOrderPage() {
       banner={
         !isNew && po!.status === "pending_approval" ? (
           <Banner tone="warning" icon={<AlertTriangle />}>
-            Waiting for approval: {formatINR(poTotals(po!).total)} exceeds the {formatINR(PO_APPROVAL_LIMIT)} PO approval limit.
+            Waiting for approval: {approval.reason || "sent before the approval rules changed"} ({formatINR(poTotals(po!).total)}).
           </Banner>
         ) : editable && overLimit ? (
-          <Banner tone="info" icon={<AlertTriangle />}>This order is above {formatINR(PO_APPROVAL_LIMIT)} — confirming routes it to the Owner for approval.</Banner>
+          <Banner tone="info" icon={<AlertTriangle />}>{approval.reason} — confirming routes it to {approval.approver} for approval.</Banner>
         ) : undefined
       }
       chatter={!isNew ? <Chatter activities={po!.activities} onLog={(t) => logPO(po!.id, role.user, t)} /> : undefined}
@@ -405,5 +413,5 @@ export default function PurchaseOrderPage() {
         <p className="text-sm text-ink-2">POs with goods receipts cannot be cancelled; short-close them instead.</p>
       </Dialog>
     </FormPage>
-  );
+  </>);
 }

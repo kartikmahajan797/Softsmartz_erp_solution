@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/overlay";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { useTr } from "@/lib/hindi";
 
 export interface Crumb {
   label: string;
@@ -35,6 +36,7 @@ export interface Crumb {
 }
 
 export function Breadcrumbs({ items }: { items: Crumb[] }) {
+  const tr = useTr();
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
       {items.map((c, i) => {
@@ -44,10 +46,10 @@ export function Breadcrumbs({ items }: { items: Crumb[] }) {
             {i > 0 && <span className="text-ink-3">/</span>}
             {c.href && !last ? (
               <Link href={c.href} className="truncate text-primary-700 hover:underline">
-                {c.label}
+                {tr(c.label)}
               </Link>
             ) : (
-              <span className={cn("truncate", last ? "font-semibold text-ink" : "text-ink-2")}>{c.label}</span>
+              <span className={cn("truncate", last ? "font-semibold text-ink" : "text-ink-2")}>{tr(c.label)}</span>
             )}
           </React.Fragment>
         );
@@ -115,6 +117,7 @@ export function ControlPanel({
   columnsMenu?: React.ReactNode;
   placeholder?: string;
 }) {
+  const tr = useTr();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const facetFilters = (activeFilters ?? []).map((k) => filters?.find((f) => f.key === k)).filter(Boolean) as FilterDef[];
   const groupLabel = groups?.find((g) => g.key === groupBy)?.label;
@@ -144,14 +147,14 @@ export function ControlPanel({
                 {parents.map((c, i) => (
                   <React.Fragment key={i}>
                     {i > 0 && <ChevronRight className="size-3" />}
-                    {c.href ? <Link href={c.href} className="hover:text-primary-700 hover:underline">{c.label}</Link> : <span>{c.label}</span>}
+                    {c.href ? <Link href={c.href} className="hover:text-primary-700 hover:underline">{tr(c.label)}</Link> : <span>{tr(c.label)}</span>}
                   </React.Fragment>
                 ))}
                 <ChevronRight className="size-3" />
               </nav>
             )}
             <div className="flex items-center gap-2.5">
-              <h1 className="truncate text-xl font-semibold tracking-tight">{title}</h1>
+              <h1 className="truncate text-xl font-semibold tracking-tight">{tr(title)}</h1>
               {count !== undefined && <span className="tabular rounded-full bg-surface-3 px-2 py-0.5 text-xs font-medium text-ink-2">{count}</span>}
             </div>
             {subtitle && <p className="mt-0.5 text-sm text-ink-3">{subtitle}</p>}
@@ -307,6 +310,7 @@ export function ColumnsMenu({
   hidden: string[];
   onToggle: (key: string) => void;
 }) {
+  const tr = useTr();
   return (
     <Menu>
       <Tip label="Columns">
@@ -320,7 +324,7 @@ export function ColumnsMenu({
         <MenuLabel>Columns</MenuLabel>
         {columns.map((c) => (
           <MenuCheckItem key={c.key} checked={!hidden.includes(c.key)} onCheckedChange={() => onToggle(c.key)}>
-            {c.header}
+            {tr(c.header)}
           </MenuCheckItem>
         ))}
       </MenuContent>

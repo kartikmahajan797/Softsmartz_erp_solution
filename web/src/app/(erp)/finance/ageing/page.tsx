@@ -14,6 +14,8 @@ import { useRole } from "@/lib/store/app";
 import { balanceDue, useFinance } from "@/lib/store/finance";
 import { billTotals, usePurchase } from "@/lib/store/purchase";
 import { cn, daysBetween, formatINR, formatLakh, TODAY } from "@/lib/utils";
+import { downloadXlsx } from "@/lib/xlsx";
+import { ReminderDialog } from "@/components/finance/reminder-dialog";
 
 const BUCKETS = ["Not due", "1-30", "31-60", "61-90", "90+"] as const;
 type Bucket = (typeof BUCKETS)[number];
@@ -100,6 +102,11 @@ export default function AgeingPage() {
   const grand = rows.reduce((a, r) => a + r.total, 0);
   const selRows = ar.filter((r) => selected.includes(r.party.id));
 
+  const exportExcel = () => downloadXlsx(`ageing-${tab === "ar" ? "receivables" : "payables"}-${TODAY}.xlsx`, [
+    [tab === "ar" ? "Customer" : "Vendor", ...BUCKETS.map((b) => (b === "Not due" ? b : `${b} days`)), "Total"],
+    ...rows.map((r) => [r.party.name, ...BUCKETS.map((b) => Math.round(r.buckets[b] * 100) / 100), Math.round(r.total * 100) / 100]),
+  ], "Ageing");
+
   const table = (kind: "ar" | "ap") => (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[860px] border-separate border-spacing-0 text-sm">
@@ -165,7 +172,7 @@ export default function AgeingPage() {
               <MessageCircle /> Send WhatsApp reminder{selected.length > 1 ? "s" : ""}{selected.length ? ` (${selected.length})` : ""}
             </Button>
           )}
-          <Button onClick={() => toast.success("Ageing exported to Excel", { description: `As of 02-Oct-2026 · ${rows.length} parties` })}><Download /> Export</Button>
+          <Button onClick={exportExcel}><Download /> Export</Button>
         </div>
       </div>
 
@@ -207,8 +214,9 @@ export default function AgeingPage() {
         </div>
       </RT.Root>
 
+      {live && preview && <ReminderDialog parties={selRows.map((r) => r.party)} onClose={() => { setPreview(false); setSelected([]); }} />}
       <Dialog
-        open={preview}
+        open={preview && !live}
         onOpenChange={setPreview}
         title="Send payment reminders"
         description="Uses the approved WhatsApp template 'payment_due'. One message per customer contact."

@@ -17,6 +17,7 @@ import { itemById, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
 import { LAST_RATE, lowestVendor, quoteResponded, quoteTotal, type Rfq, RFQ_STATUS, useRfq, type VendorQuote } from "@/lib/store/rfq";
+import { addDays } from "@/lib/platform-clock";
 import { cn, daysBetween, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
 
 const STEPS = [
@@ -351,7 +352,7 @@ function QuoteDialog({ rfq, vendorId, onVendor, onClose }: { rfq: Rfq; vendorId:
   );
   const [terms, setTerms] = React.useState(v.paymentTermsDays);
   const [freight, setFreight] = React.useState<VendorQuote["freight"]>(v.freight);
-  const [valid, setValid] = React.useState(v.validTill || "2026-10-31");
+  const [valid, setValid] = React.useState(v.validTill || addDays(TODAY, 29));
   const [remarks, setRemarks] = React.useState(v.remarks ?? "");
   const ok = rfq.lines.every((l) => lines[l.id]?.rate > 0);
 

@@ -10,6 +10,7 @@ import { useApp, useFeatures, useRole } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
 import { Tip } from "@/components/ui/overlay";
 import { company } from "@/lib/data/masters";
+import { useTr } from "@/lib/hindi";
 
 export function Logo({ collapsed }: { collapsed?: boolean }) {
   return (
@@ -30,6 +31,7 @@ export function Logo({ collapsed }: { collapsed?: boolean }) {
 }
 
 export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
+  const tr = useTr();
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const toggle = useApp((s) => s.toggleSidebar);
   const role = useRole();
@@ -63,7 +65,7 @@ export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose:
                 (collapsed ? (
                   <div className="mx-auto my-2 hidden h-px w-6 bg-white/12 lg:block" />
                 ) : (
-                  <div className="mt-4 mb-1.5 border-t border-white/8 px-2.5 pt-3 text-[10.5px] font-semibold tracking-wider text-white/35 uppercase">{m.section}</div>
+                  <div className="mt-4 mb-1.5 border-t border-white/8 px-2.5 pt-3 text-[10.5px] font-semibold tracking-wider text-white/35 uppercase">{tr(m.section)}</div>
                 ))}
               <ModuleItem m={m} collapsed={collapsed} pathname={pathname} onNavigate={onClose} />
             </div>
@@ -106,6 +108,7 @@ function ModuleItem({
   pathname: string;
   onNavigate: () => void;
 }) {
+  const tr = useTr();
   const active = moduleForPath(pathname)?.key === m.key;
   const activeLeaf = active ? leafForPath(m, pathname) : undefined;
   const [open, setOpen] = useState(active);
@@ -120,12 +123,12 @@ function ModuleItem({
 
   if (collapsed) {
     return (
-      <Tip label={m.label} side="right">
+      <Tip label={tr(m.label)} side="right">
         <Link
           href={m.href}
           onClick={onNavigate}
           className={cn(base, tone, "mb-0.5 justify-center px-0 lg:flex", active && "bg-white/10")}
-          aria-label={m.label}
+          aria-label={String(tr(m.label))}
         >
           <Icon className="size-[18px]" />
         </Link>
@@ -137,7 +140,7 @@ function ModuleItem({
     return (
       <Link href={m.href} onClick={onNavigate} className={cn(base, tone, "mb-0.5", active && "bg-white/10")}>
         <Icon className={cn("size-[18px]", active ? "text-[#5fd0c9]" : "text-white/55 group-hover:text-white/80")} />
-        {m.label}
+        {tr(m.label)}
       </Link>
     );
   }
@@ -146,7 +149,7 @@ function ModuleItem({
     <div className="mb-0.5">
       <button onClick={() => setOpen((o) => !o)} className={cn(base, tone)} aria-expanded={open}>
         <Icon className={cn("size-[18px]", active ? "text-[#5fd0c9]" : "text-white/55 group-hover:text-white/80")} />
-        <span className="flex-1 text-left">{m.label}</span>
+        <span className="flex-1 text-left">{tr(m.label)}</span>
         <ChevronDown className={cn("size-3.5 text-white/40 transition-transform", !open && "-rotate-90")} />
       </button>
       {open && (
@@ -157,7 +160,7 @@ function ModuleItem({
               <div key={c.href}>
                 {c.group && (
                   <div className="mt-2 mb-1 px-2 text-[10.5px] font-semibold tracking-wider text-white/35 uppercase">
-                    {c.group}
+                    {tr(c.group)}
                   </div>
                 )}
                 <Link
@@ -170,7 +173,7 @@ function ModuleItem({
                   )}
                 >
                   {isActive && <span className="absolute top-1.5 bottom-1.5 -left-[13px] w-0.5 rounded-full bg-[#5fd0c9]" />}
-                  {c.label}
+                  {tr(c.label)}
                   {c.external && <ExternalLink className="size-3 text-white/40" />}
                 </Link>
               </div>

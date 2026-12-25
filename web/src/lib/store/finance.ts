@@ -42,6 +42,8 @@ export interface Invoice {
   irn?: string;
   ackNo?: string;
   ackDate?: string;
+  /** Signed QR contents from the government portal. */
+  signedQr?: string;
   attempts: number;
   lastError?: string;
   ewayBill?: string;
@@ -292,14 +294,17 @@ interface FinanceState {
   retryIrn: (id: string) => void;
   completeIrn: (id: string) => void;
   cancelIrn: (id: string, reason: string) => void;
+  /** Numbers issued by the government portals for a signed-in company's documents. */
+  recordIrn: (id: string, r: { irn: string; ackNo: string; ackDate: string; qr?: string }) => Promise<void>;
+  recordEway: (r: { invoiceId: string; number: string; date: string; validTill: string; vehicle: string; distanceKm: number }) => Promise<void>;
   generateEway: (id: string, vehicle: string, distanceKm: number) => string;
-  updateEwayVehicle: (id: string, vehicle: string) => void;
-  cancelEway: (id: string) => void;
+  updateEwayVehicle: (id: string, vehicle: string) => Promise<void>;
+  cancelEway: (id: string) => Promise<void>;
   recordReceipt: (p: Omit<Payment, "id" | "number" | "status" | "kind">) => Promise<Payment>;
   recordPayment: (p: Omit<Payment, "id" | "number" | "status" | "kind">, needsApproval: boolean) => Promise<Payment>;
   approvePayment: (id: string) => Promise<void>;
   addNote: (n: Omit<Note, "id" | "number" | "status" | "irnStatus">) => Promise<Note>;
-  addTallyRun: (r: Omit<TallyRun, "id">) => void;
+  addTallyRun: (r: Omit<TallyRun, "id">) => Promise<void>;
 }
 
 const demoState = () => ({
@@ -320,9 +325,8 @@ export const useFinance = create<FinanceState>()((set, get) => ({
   ...demoState(),
 
   loadTenant: async () => {
-    const data = await tenantApi<{ invoices: Invoice[]; payments: Payment[]; notes: Note[] }>("finance", "");
-    // e-Way bills and Tally exports have no backend yet, so a tenant starts with none.
-    set({ mode: "api", ...data, eway: [], tally: [] });
+    const data = await tenantApi<{ invoices: Invoice[]; payments: Payment[]; notes: Note[]; eway: EwayBill[]; tally: TallyRun[] }>("finance", "");
+    set({ mode: "api", ...data });
   },
 
   resetToDemo: () => set(demoState()),
@@ -420,6 +424,15 @@ export const useFinance = create<FinanceState>()((set, get) => ({
     }));
   },
 
+  recordIrn: async (id, r) => {
+    const inv = await post<Invoice>(`/invoices/${encodeURIComponent(id)}/irn`, r);
+    set((s) => ({ invoices: merge(s.invoices, [inv]) }));
+  },
+  recordEway: async (r) => {
+    const { eway, invoice } = await post<{ eway: EwayBill; invoice: Invoice }>("/eway", { ...r, id: newId("ewb") });
+    set((s) => ({ eway: [eway, ...s.eway], invoices: merge(s.invoices, [invoice]) }));
+  },
+
   cancelIrn: (id, reason) =>
     set((s) => ({
       invoices: s.invoices.map((i) =>
@@ -453,8 +466,14 @@ export const useFinance = create<FinanceState>()((set, get) => ({
     return number;
   },
 
-  updateEwayVehicle: (id, vehicle) => set((s) => ({ eway: s.eway.map((e) => (e.id === id ? { ...e, vehicle } : e)) })),
-  cancelEway: (id) => set((s) => ({ eway: s.eway.map((e) => (e.id === id ? { ...e, status: "cancelled" } : e)) })),
+  updateEwayVehicle: async (id, vehicle) => {
+    const eway = get().mode === "api" ? (await post<{ eway: EwayBill }>(`/eway/${encodeURIComponent(id)}/vehicle`, { vehicle })).eway : null;
+    set((s) => ({ eway: s.eway.map((e) => (e.id === id ? eway ?? { ...e, vehicle } : e)) }));
+  },
+  cancelEway: async (id) => {
+    const r = get().mode === "api" ? await post<{ eway: EwayBill; invoice: Invoice | null }>(`/eway/${encodeURIComponent(id)}/cancel`) : null;
+    set((s) => ({ eway: s.eway.map((e) => (e.id === id ? r?.eway ?? { ...e, status: "cancelled" } : e)), invoices: r?.invoice ? merge(s.invoices, [r.invoice]) : s.invoices }));
+  },
 
   recordReceipt: async (p) => {
     if (get().mode === "api") {
@@ -510,5 +529,8 @@ export const useFinance = create<FinanceState>()((set, get) => ({
     return note;
   },
 
-  addTallyRun: (r) => set((s) => ({ tally: [{ ...r, id: `t${Date.now()}` }, ...s.tally] })),
+  addTallyRun: async (r) => {
+    const run = get().mode === "api" ? await post<TallyRun>("/tally-runs", { ...r, id: newId("tly") }) : { ...r, id: `t${Date.now()}` };
+    set((s) => ({ tally: [run, ...s.tally] }));
+  },
 }));

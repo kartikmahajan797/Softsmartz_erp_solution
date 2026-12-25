@@ -15,6 +15,7 @@ import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type Challan, pendingQty, useJobwork } from "@/lib/store/jobwork";
 import { formatDate, formatINR, formatNum, TODAY } from "@/lib/utils";
+import { downloadXlsx } from "@/lib/xlsx";
 
 type ReportPeriod = { key: string; label: string; from: string; to: string; due: string };
 
@@ -99,6 +100,14 @@ export default function Itc04Page() {
     a.click();
     toast.success("ITC-04 data exported", { description: `${sent.length + received.length} rows · ${p?.label ?? "selected period"}` });
   };
+  const exportExcel = () => {
+    const rows = [
+      ["Table", "Challan no", "Challan date", "Job-worker GSTIN", "State", "Description", "HSN", "UQC", "Quantity", "Taxable value", "Goods type", "Receipt no", "Receipt date", "Losses", "Scrap returned"],
+      ...sent.map(({ c, l }) => ["4 - Sent", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), l.qty, (l.qty * l.valuePerUnit).toFixed(2), c.goodsClass === "capital" ? "Capital goods" : "Inputs", "", "", "", ""]),
+      ...received.map(({ c, r, rl, l }) => ["5A - Received back", c.number, c.date, partyById(c.jobWorkerId).gstin, partyById(c.jobWorkerId).state, goodsLabel(c, l), hsn(c, l), l.uom.toUpperCase(), rl.returned, "", c.goodsClass === "capital" ? "Capital goods" : "Inputs", r.number, r.date, rl.loss, rl.scrap]),
+    ];
+    downloadXlsx(`ITC-04_${company.gstin}_${p?.key ?? "period"}.xlsx`, rows, "ITC-04");
+  };
 
   const th = "px-3 py-2 text-left text-xs font-semibold text-ink-2";
   const td = "px-3 py-2";
@@ -112,7 +121,7 @@ export default function Itc04Page() {
             {periods.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
           </Select>
           <Button onClick={exportCsv}><Download /> Export CSV</Button>
-          <Button variant="primary" onClick={() => { exportCsv(); toast("Excel workbook export is not connected yet; the CSV file has been downloaded."); }}><FileSpreadsheet /> Excel for offline tool</Button>
+          <Button variant="primary" onClick={exportExcel}><FileSpreadsheet /> Excel for offline tool</Button>
         </div>
       </div>
       <Banner tone="info" icon={<Info />}>

@@ -12,8 +12,10 @@ import { Input } from "@/components/ui/form";
 import { SignedQty, WarehouseChip, useItemName } from "@/components/inventory/shared";
 import { itemById, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
-import { COUNT_VARIANCE_LIMIT, useInventory, useInventoryLoading } from "@/lib/store/inventory";
+import { useInventory, useInventoryLoading } from "@/lib/store/inventory";
 import { cn, formatDate, formatINR, formatLakh, formatNum } from "@/lib/utils";
+import { mayApprove, triggeredRules } from "@/lib/approvals";
+import { useSettings } from "@/lib/store/settings";
 
 const STEPS = [
   { key: "counting", label: "Counting" },
@@ -30,6 +32,7 @@ export default function CountPage() {
   const loading = useInventoryLoading();
   const items = useInventory((s) => s.items);
   const { setCountLine, setCountBlind, addCountLine, setCountStatus, postCount } = useInventory.getState();
+  const rules = useSettings((s) => s.rules);
   const [scan, setScan] = React.useState("");
   const refs = React.useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -43,7 +46,8 @@ export default function CountPage() {
   const counted = c.lines.filter((l) => l.counted !== null).length;
   const varianceValue = c.lines.reduce((a, l) => a + ((l.counted ?? l.system) - l.system) * it(l.itemId).avgCost, 0);
   const absVariance = c.lines.reduce((a, l) => a + Math.abs(((l.counted ?? l.system) - l.system) * it(l.itemId).avgCost), 0);
-  const needsApproval = absVariance > COUNT_VARIANCE_LIMIT;
+  const triggered = triggeredRules(rules, "Stock count variance", { amount: absVariance });
+  const needsApproval = triggered.length > 0;
 
   const onScan = (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,7 +67,7 @@ export default function CountPage() {
   const submit = () => {
     if (counted < c.lines.length) return toast.error(`${c.lines.length - counted} line(s) not counted yet`);
     setCountStatus(c.id, "submitted");
-    toast.success("Count submitted", { description: needsApproval ? `Variance ${formatLakh(absVariance)} exceeds ${formatINR(COUNT_VARIANCE_LIMIT)} — needs approval` : "Within limit — ready to post" });
+    toast.success("Count submitted", { description: needsApproval ? `Variance ${formatLakh(absVariance)} — needs approval` : "Within limit — ready to post" });
   };
 
   const actions = (
@@ -74,7 +78,7 @@ export default function CountPage() {
           <Button onClick={() => { setCountBlind(c.id, !c.blind); }}><EyeOff /> {c.blind ? "Show system qty" : "Blind count"}</Button>
         </>
       )}
-      {c.status === "submitted" && needsApproval && role.approves && (
+      {c.status === "submitted" && needsApproval && mayApprove(role.key, triggered) && (
         <>
           <Button variant="primary" onClick={() => { setCountStatus(c.id, "approved"); toast.success("Variance approved"); }}><Check /> Approve variance</Button>
           <Button variant="danger" onClick={() => { setCountStatus(c.id, "counting"); toast("Sent back for recount"); }}><X /> Recount</Button>
@@ -85,7 +89,7 @@ export default function CountPage() {
           Post variances
         </Button>
       )}
-      {c.status === "submitted" && needsApproval && !role.approves && <span className="text-sm text-ink-3">Waiting for approval (variance over limit)</span>}
+      {c.status === "submitted" && needsApproval && !mayApprove(role.key, triggered) && <span className="text-sm text-ink-3">Waiting for approval (variance over limit)</span>}
     </>
   );
 
@@ -97,7 +101,7 @@ export default function CountPage() {
       banner={
         c.status === "submitted" && needsApproval ? (
           <Banner tone="warning" icon={<AlertTriangle />}>
-            Total variance {formatINR(absVariance)} exceeds the {formatINR(COUNT_VARIANCE_LIMIT)} limit — Owner or Production head must approve before posting (FR-IN-06).
+            Total variance {formatINR(absVariance)} is over the limit — it must be approved before posting (FR-IN-06).
           </Banner>
         ) : undefined
       }

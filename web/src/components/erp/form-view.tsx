@@ -8,6 +8,7 @@ import { Breadcrumbs, type Crumb } from "./control-panel";
 import { Button } from "@/components/ui/button";
 import { cn, formatDateTime } from "@/lib/utils";
 import { useRole } from "@/lib/store/app";
+import { useTr } from "@/lib/hindi";
 
 /* ---------------- Page frame ---------------- */
 
@@ -337,11 +338,12 @@ export function Card({
   className?: string;
   bodyClassName?: string;
 }) {
+  const tr = useTr();
   return (
     <section className={cn("rounded-xl border border-line bg-surface shadow-xs", className)}>
       {(title || action) && (
         <header className="flex min-h-11 items-center justify-between gap-3 border-b border-line px-4 py-2">
-          <h2 className="text-sm font-semibold">{title}</h2>
+          <h2 className="text-sm font-semibold">{tr(title)}</h2>
           {action}
         </header>
       )}

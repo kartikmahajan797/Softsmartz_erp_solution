@@ -11,6 +11,7 @@ import { Checkbox, Field, Select } from "@/components/ui/form";
 import { useRole } from "@/lib/store/app";
 import { useFinance } from "@/lib/store/finance";
 import { cn, formatDateTime } from "@/lib/utils";
+import { LiveTally } from "@/components/finance/live-tally";
 
 const PERIODS = ["Oct 2026", "Sep 2026", "Aug 2026", "Jul 2026", "Q2 FY 2026-27 (Jul-Sep)"];
 
@@ -24,10 +25,14 @@ const COUNTS: Record<string, Record<string, number>> = {
 };
 
 export default function TallyPage() {
+  const live = useFinance((s) => s.mode === "api");
+  return live ? <LiveTally /> : <DemoTally />;
+}
+
+function DemoTally() {
   const role = useRole();
   const runs = useFinance((s) => s.tally);
   const addRun = useFinance((s) => s.addTallyRun);
-  const live = useFinance((s) => s.mode === "api");
   const [mode, setMode] = React.useState<"commercial" | "full">("commercial");
   const [period, setPeriod] = React.useState("Sep 2026");
   const [masters, setMasters] = React.useState(true);
@@ -38,8 +43,6 @@ export default function TallyPage() {
   const total = types.reduce((a, t) => a + counts[t], 0);
 
   const run = () => {
-    // The voucher counts here are samples; do not hand a tenant a made-up export.
-    if (live) return toast.error("Tally export is not available yet for your company's data");
     setProgress(0);
     const iv = setInterval(() => {
       setProgress((p) => {
@@ -47,7 +50,7 @@ export default function TallyPage() {
         if (n >= 100) {
           clearInterval(iv);
           const file = `factoryerp_tally_${period.replace(/\s|\(|\)/g, "_").toLowerCase()}.xml`;
-          addRun({ at: `2026-10-02T${new Date().toTimeString().slice(0, 8)}`, period, mode, vouchers: total, masters: masters ? 9 : 0, user: role.user, status: "completed", file });
+          void addRun({ at: `2026-10-02T${new Date().toTimeString().slice(0, 8)}`, period, mode, vouchers: total, masters: masters ? 9 : 0, user: role.user, status: "completed", file });
           toast.success(`Tally export ready · ${total} vouchers`, { description: file, action: { label: "Download", onClick: () => download(file, total) } });
           setTimeout(() => setProgress(null), 300);
           return 100;

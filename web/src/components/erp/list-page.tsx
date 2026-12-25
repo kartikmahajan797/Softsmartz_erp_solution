@@ -10,6 +10,7 @@ import { ColumnsMenu, ControlPanel, type Crumb } from "./control-panel";
 import { type Column, DataTable } from "./data-table";
 import { useRole } from "@/lib/store/app";
 import { cn } from "@/lib/utils";
+import { useTr } from "@/lib/hindi";
 
 export interface ListFilter<T> {
   key: string;
@@ -98,6 +99,7 @@ export function ListPage<T extends { id: string }>({
   pageSize?: number;
   placeholder?: string;
 }) {
+  const tr = useTr();
   const role = useRole();
   const router = useRouter();
   const [query, setQuery] = React.useState("");
@@ -233,7 +235,7 @@ export function ListPage<T extends { id: string }>({
                   st.filter && !on && "hover:border-line-strong",
                 )}
               >
-                <div className="text-xs font-medium text-ink-3">{st.label}</div>
+                <div className="text-xs font-medium text-ink-3">{tr(st.label)}</div>
                 <div
                   className={cn(
                     "tabular mt-1 text-xl font-semibold tracking-tight",
@@ -317,6 +319,7 @@ export function KanbanBoard<T extends { id: string }>({
   href?: (row: T) => string;
   onCardClick?: (row: T) => void;
 }) {
+  const tr = useTr();
   return (
     <div className="scroll-thin flex h-full gap-3 overflow-x-auto p-3 sm:p-5">
       {config.columns.map((col) => {
@@ -325,7 +328,7 @@ export function KanbanBoard<T extends { id: string }>({
           <div key={col.key} className="flex w-[290px] shrink-0 flex-col">
             <div className="mb-2 flex items-center gap-2 px-1">
               <span className={cn("size-2 rounded-full", col.tone ?? "bg-ink-3")} />
-              <span className="text-sm font-semibold">{col.label}</span>
+              <span className="text-sm font-semibold">{tr(col.label)}</span>
               <span className="rounded-full bg-surface-3 px-1.5 text-xs text-ink-3">{cards.length}</span>
             </div>
             <div className="flex flex-col gap-2">

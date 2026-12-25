@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import type { Database } from "./database";
+import { checkRelease } from "./tenant-approvals";
+import { diff, writeAudit } from "./tenant-audit";
 import type { TenantUserIdentity } from "./tenant-guard";
 
 /*
@@ -10,6 +12,8 @@ import type { TenantUserIdentity } from "./tenant-guard";
 
 export const TABLES = { sales: "tenant_sales_records", purchase: "tenant_purchase_records", inventory: "tenant_inventory_records", finance: "tenant_finance_records" } as const;
 export type Table = (typeof TABLES)[keyof typeof TABLES];
+
+const MODULE: Record<Table, string> = { tenant_sales_records: "Sales", tenant_purchase_records: "Purchase", tenant_inventory_records: "Inventory", tenant_finance_records: "Finance" };
 
 export interface KindSpec {
   /** Field the issued number is written to ("number", or "code" for masters). */
@@ -52,6 +56,8 @@ export function validateParty(r: Record<string, unknown>, label: string) {
   if (!isReq(r.stateCode, 2) || !isReq(r.state, 60)) throw new BadRequestException("State is required");
   if (!isStr(r.city, 80) || !isStr(r.contact, 120) || !isStr(r.phone, 30)) throw new BadRequestException("Invalid contact details");
   if (!isNonNeg(r.paymentTermsDays) || (r.creditLimit !== undefined && r.creditLimit !== null && !isNonNeg(r.creditLimit))) throw new BadRequestException("Invalid credit terms");
+  if ((r.address !== undefined && !isStr(r.address, 200)) || (r.email !== undefined && !isStr(r.email, 200))) throw new BadRequestException("Invalid address or email");
+  if (r.pincode !== undefined && r.pincode !== "" && !/^[1-9]\d{5}$/.test(String(r.pincode))) throw new BadRequestException("PIN code must be 6 digits");
   return today();
 }
 
@@ -90,6 +96,9 @@ export async function saveRecord(database: Database, table: Table, user: TenantU
       const exists = await client.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, id]);
       if (exists.rowCount) throw new ConflictException("This entry is already posted and cannot be changed");
     }
+    const old = await client.query(`SELECT payload, created_by FROM ${table} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, id]);
+    const before = old.rows[0]?.payload as Record<string, unknown> | undefined;
+    await checkRelease(client, user, table, kind, id, before, r, old.rowCount ? old.rows[0].created_by : user.userId);
     const number = spec.numberFrom ? spec.numberFrom(r, id) : await issueNumber(client, table, user.tenantId, kind, id, spec.series(date));
     const payload = { ...r, ...(spec.fixed?.(r) ?? {}), id, [spec.numberField]: number };
     await client.query(
@@ -98,6 +107,16 @@ export async function saveRecord(database: Database, table: Table, user: TenantU
        ON CONFLICT (tenant_id, kind, id) DO UPDATE SET number = EXCLUDED.number, payload = EXCLUDED.payload, updated_at = now()`,
       [user.tenantId, kind, id, number, JSON.stringify(payload), user.userId],
     );
+    const changes = diff(before, payload);
+    // Stock movements are their own ledger; auditing each one would only repeat it.
+    if (kind !== "movement" && (!before || changes.length)) {
+      const status = changes.find((c) => c.field === "status")?.after;
+      const action = !before ? "create" : status === "posted" ? "post" : status === "approved" || (before.status === "pending_approval" && status === "confirmed") ? "approve" : status === "rejected" ? "reject" : status === "cancelled" ? "cancel" : "update";
+      await writeAudit(client, user, {
+        module: MODULE[table], action, doc: number, changes,
+        summary: `${kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())} ${number} ${!before ? "created" : status ? `is now ${status.replace(/_/g, " ")}` : "changed"}`,
+      });
+    }
     await client.query("COMMIT");
     return payload;
   } catch (error) {

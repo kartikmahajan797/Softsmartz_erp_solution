@@ -8,6 +8,7 @@ import { tenantApi } from "@/lib/tenant-sync";
 import { useInventory } from "@/lib/store/inventory";
 import { usePurchase } from "@/lib/store/purchase";
 import { useApp } from "@/lib/store/app";
+import { addDays } from "@/lib/platform-clock";
 import { TODAY } from "@/lib/utils";
 
 /* ============================ Types ============================ */
@@ -830,7 +831,7 @@ export const useMfg = create<MfgState>()((set, get) => {
     const newJcs: JobCard[] = existing
       ? []
       : bom.routing.map((r) => {
-          const number = `JC-2026-${pad(n++)}`;
+          const number = `JC-${TODAY.slice(0, 4)}-${pad(n++)}`;
           return {
             id: number.toLowerCase(), number, woId: id, seq: r.seq, wcId: r.wcId, status: "open" as JCStatus,
             qtyPlanned: w.qty, good: 0, reject: 0, plannedMin: Math.round(r.setupMin + r.runMin * w.qty), actualMin: 0,
@@ -945,7 +946,7 @@ export const useMfg = create<MfgState>()((set, get) => {
     const created: string[] = [];
     itemIds.forEach((iid) => {
       if (reqs[iid]) return;
-      const num = `PR-2026-${pad(n++)}`;
+      const num = `PR-${TODAY.slice(0, 4)}-${pad(n++)}`;
       reqs[iid] = num;
       created.push(num);
     });
@@ -964,11 +965,12 @@ export const useMfg = create<MfgState>()((set, get) => {
     const newWos: WorkOrder[] = tree.map((node) => {
       const bom = activeBomFor(node.itemId, get().boms)!;
       const line = plan.lines.find((l) => l.itemId === node.itemId && node.level === 0);
-      const number = `WO-2026-${pad(n++)}`;
+      const number = `WO-${TODAY.slice(0, 4)}-${pad(n++)}`;
+      const start = addDays(TODAY, 3);
       return wo({
         id: `wo${n}x${Date.now() % 10000}`, number, itemId: node.itemId, qty: Math.ceil(node.toMake), bomId: bom.id, planId,
         soId: line?.soId, soNumber: line?.soNumber ?? plan.lines[0]?.soNumber, status: "draft",
-        plannedStart: "2026-10-05", plannedEnd: line?.due ?? "2026-10-10", warehouse: itemById(node.itemId).type === "wip" ? "WIP" : "FGS",
+        plannedStart: line && line.due < start ? line.due : start, plannedEnd: line?.due ?? addDays(TODAY, 8), warehouse: itemById(node.itemId).type === "wip" ? "WIP" : "FGS",
         produced: 0, rejected: 0,
         activities: [act(`a${Date.now()}`, nowIso(), user, "created", `Created from ${plan.number} · BOM ${bom.code} v${bom.version} pinned`)],
       });
@@ -1088,7 +1090,7 @@ export const useMfg = create<MfgState>()((set, get) => {
 
   addScrap: (e) => {
     const n = get().nextScrap;
-    const number = `SCR-2026-${pad(n, 4)}`;
+    const number = `SCR-${TODAY.slice(0, 4)}-${pad(n, 4)}`;
     const entry = { ...e, id: newId("scrap"), number };
     set((s) => ({ scrap: [entry, ...s.scrap], nextScrap: n + 1 }));
     saveRecord("scrap", entry);

@@ -2,10 +2,15 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { toast } from "sonner";
+import { company } from "@/lib/data/masters";
+import { localDateTime } from "@/lib/platform-clock";
+import { tenantApi } from "@/lib/tenant-sync";
 
 /*
- * AI Agents (UI only): voice agents that answer enquiry calls and call customers/vendors,
- * and automation agents that run ERP tasks. Sample data; no telephony or model calls are made.
+ * AI Agents: voice agents that answer enquiry calls and call customers/vendors,
+ * and automation agents that run ERP tasks. Demo sign-ins get sample data. A signed-in company gets its
+ * own records from the API (api/src/tenant-ai.controller.ts), which does the calling and the AI work.
  */
 
 export type AgentKind = "voice_inbound" | "voice_outbound" | "automation";
@@ -155,6 +160,7 @@ export interface CampaignTarget {
   company: string;
   phone: string;
   ref: string;
+  partyId?: string;
   amount?: number;
   status: TargetStatus;
   attempts: number;
@@ -186,6 +192,8 @@ export const CAMPAIGN_PURPOSE_LABEL: Record<AiCampaign["purpose"], string> = {
 
 export interface AiAutomation {
   id: string;
+  /** The server rule behind it. Only automations with one can run. */
+  engine?: "reorder" | "bill_match" | "invoice_reminder" | "late_orders";
   agentId: string;
   name: string;
   trigger: { kind: "schedule" | "event"; label: string };
@@ -624,6 +632,12 @@ const seedSettings: AiSettings = {
 /* ---------------- Store ---------------- */
 
 interface AiState {
+  mode: "demo" | "api";
+  connections: { claude: boolean; phone: boolean; whatsapp: boolean };
+  loadTenant: () => Promise<void>;
+  resetToDemo: () => void;
+  /** Ask an agent to ring someone: a customer or vendor, or the person on an earlier call. */
+  placeCall: (r: { agentId: string; partyId?: string; callId?: string }) => Promise<void>;
   agents: AiAgent[];
   calls: AiCall[];
   enquiries: AiEnquiry[];
@@ -641,7 +655,7 @@ interface AiState {
   toggleAutomation: (id: string) => void;
   updateAutomation: (id: string, patch: Partial<AiAutomation>) => void;
   addAutomation: (a: Omit<AiAutomation, "id" | "runsToday" | "runsWeek" | "successRate" | "lastRunAt">) => string;
-  decideTask: (id: string, approve: boolean, by: string) => void;
+  decideTask: (id: string, approve: boolean, by: string, comment?: string) => Promise<void>;
   retryTask: (id: string) => void;
   updateSettings: (patch: Partial<AiSettings>) => void;
   /** Store a simulated test call from the agent builder. */
@@ -651,67 +665,135 @@ interface AiState {
 const DEMO_NOW = "2026-10-02T14:10:00";
 const uid = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
+const demoState = () => ({
+  mode: "demo" as const, connections: { claude: false, phone: false, whatsapp: false },
+  agents: seedAgents, calls: seedCalls, enquiries: seedEnquiries, campaigns: seedCampaigns, automations: seedAutomations, tasks: seedTasks, settings: seedSettings,
+});
+
+/** Starting set for a company opening the module for the first time: everything off until someone turns it on. */
+function starterAgents(): AiAgent[] {
+  const own = (t?: string) => t?.replace(/Shakti Precision(?: Components)?/g, company.shortName || company.name);
+  const working = new Set(["ag_reorder", "ag_invoice", "ag_order", "ag_grn", "ag_enquiry", "ag_payment", "ag_vendor", "ag_feedback"]);
+  return seedAgents.filter((a) => working.has(a.id)).map((a) => ({
+    ...a, status: "draft", persona: own(a.persona)!, greeting: own(a.greeting), instructions: own(a.instructions)!, description: own(a.description)!, escalateTo: "", owner: "", phoneNumber: undefined, lastActiveAt: "",
+    stats: { today: 0, week: 0, successRate: 0, hoursSaved: 0 },
+  }));
+}
+const starterAutomations = (): AiAutomation[] => {
+  const base = { trigger: { kind: "schedule" as const, label: "Daily, from 07:00" }, enabled: false, runsToday: 0, runsWeek: 0, successRate: 0, lastRunAt: "" };
+  return [
+    { ...base, id: "au_reorder", engine: "reorder", agentId: "ag_reorder", name: "Raise requisitions for low stock", conditions: ["Free stock below reorder level", "Not already on order or requested"], steps: ["Work out the quantity", "Take the vendor and rate from the last purchase order", "Raise a requisition once approved"], approval: "always", threshold: 0 },
+    { ...base, id: "au_bills", engine: "bill_match", agentId: "ag_grn", name: "3-way match purchase bills", conditions: ["Bill not posted yet"], steps: ["Compare the rate with the order", "Compare the quantity with the receipt", "Post a matching bill once approved"], approval: "always" },
+    { ...base, id: "au_reminders", engine: "invoice_reminder", agentId: "ag_invoice", name: "Remind customers about overdue invoices", conditions: ["Invoice past its due date", "Once a week per customer"], steps: ["Add up what is overdue", "Send a WhatsApp reminder once approved"], approval: "always" },
+    { ...base, id: "au_late", engine: "late_orders", agentId: "ag_order", name: "Flag late and nearly late orders", conditions: ["Promised within 2 days, or already late"], steps: ["Check what is still to be delivered", "Add it to Task approvals"], approval: "always" },
+  ];
+};
+
+type Kind = "agent" | "enquiry" | "campaign" | "automation" | "settings";
+
 export const useAi = create<AiState>()(
   persist(
-    (set, get) => ({
-      agents: seedAgents,
-      calls: seedCalls,
-      enquiries: seedEnquiries,
-      campaigns: seedCampaigns,
-      automations: seedAutomations,
-      tasks: seedTasks,
-      settings: seedSettings,
+    (set, get) => {
+      const LIST = { agent: "agents", enquiry: "enquiries", campaign: "campaigns", automation: "automations" } as const;
+      /** Save on the server; put back what it holds if it refuses. */
+      const save = (kind: Kind, id: string) => {
+        if (get().mode !== "api") return;
+        const record = kind === "settings" ? get().settings : (get()[LIST[kind]] as { id: string }[]).find((x) => x.id === id);
+        void tenantApi<Record<string, unknown>>("ai", `/${kind}/${encodeURIComponent(id)}`, "PUT", { record }).then(
+          (saved) => { if (kind !== "settings") set((s) => ({ [LIST[kind]]: (s[LIST[kind]] as { id: string }[]).map((x) => (x.id === id ? saved : x)) }) as Partial<AiState>); },
+          (e) => { toast.error(e instanceof Error ? e.message : "Could not save"); void get().loadTenant().catch(() => undefined); },
+        );
+      };
+      return {
+        ...demoState(),
 
-      setAgentStatus: (id, status) => set((s) => ({ agents: s.agents.map((a) => (a.id === id ? { ...a, status } : a)) })),
-      updateAgent: (id, patch) => set((s) => ({ agents: s.agents.map((a) => (a.id === id ? { ...a, ...patch } : a)) })),
-      addAgent: (a) => {
-        const id = uid("ag_");
-        set((s) => ({ agents: [...s.agents, { ...a, id, stats: { today: 0, week: 0, successRate: 0, hoursSaved: 0 }, lastActiveAt: "" }] }));
-        return id;
-      },
+        loadTenant: async () => {
+          type Data = Pick<AiState, "connections" | "agents" | "calls" | "enquiries" | "campaigns" | "automations" | "tasks" | "settings">;
+          const data = await tenantApi<Data>("ai", "");
+          const fresh = data.agents.length === 0;
+          const today = localDateTime().slice(0, 10);
+          const week = localDateTime(new Date(Date.now() - 6 * 864e5)).slice(0, 10);
+          const agents = (fresh ? starterAgents() : data.agents).map((a) => {
+            const mine = data.calls.filter((c) => c.agentId === a.id && c.status !== "live").map((c) => ({ at: c.startedAt, good: ["completed", "transferred"].includes(c.status), sec: c.durationSec }));
+            const jobs = data.tasks.filter((t) => t.agentId === a.id).map((t) => ({ at: t.createdAt, good: t.status !== "failed", sec: 0 }));
+            const all = [...mine, ...jobs];
+            return { ...a, stats: { today: all.filter((x) => x.at.startsWith(today)).length, week: all.filter((x) => x.at.slice(0, 10) >= week).length, successRate: all.length ? Math.round((all.filter((x) => x.good).length / all.length) * 100) : 0, hoursSaved: Math.round(mine.reduce((h, x) => h + x.sec, 0) / 360) / 10 } };
+          });
+          set({ mode: "api", ...data, agents, automations: fresh ? starterAutomations() : data.automations });
+          if (fresh) {
+            // Only the owner or plant manager may set the module up; others see the list without saving it.
+            const put = (kind: string, id: string, record: unknown) => tenantApi("ai", `/${kind}/${id}`, "PUT", { record });
+            await Promise.all([...agents.map((a) => put("agent", a.id, a)), ...starterAutomations().map((a) => put("automation", a.id, a))]).catch(() => undefined);
+          }
+        },
+        resetToDemo: () => set(demoState()),
+        placeCall: async (r) => {
+          await tenantApi("ai", "/calls", "POST", r);
+          await get().loadTenant();
+        },
 
-      updateEnquiry: (id, patch) => set((s) => ({ enquiries: s.enquiries.map((e) => (e.id === id ? { ...e, ...patch } : e)) })),
-      addEnquiry: (e) => {
-        const id = uid("enq");
-        const n = 148 + get().enquiries.filter((x) => !x.id.startsWith("enq1")).length + 1;
-        set((s) => ({ enquiries: [{ ...e, id, number: `ENQ-2026-${String(n).padStart(4, "0")}`, createdAt: DEMO_NOW }, ...s.enquiries] }));
-        return id;
-      },
+        setAgentStatus: (id, status) => { set((s) => ({ agents: s.agents.map((a) => (a.id === id ? { ...a, status } : a)) })); save("agent", id); },
+        updateAgent: (id, patch) => { set((s) => ({ agents: s.agents.map((a) => (a.id === id ? { ...a, ...patch } : a)) })); save("agent", id); },
+        addAgent: (a) => {
+          const id = uid("ag_");
+          set((s) => ({ agents: [...s.agents, { ...a, id, stats: { today: 0, week: 0, successRate: 0, hoursSaved: 0 }, lastActiveAt: "" }] }));
+          save("agent", id);
+          return id;
+        },
 
-      setCampaignStatus: (id, status) => set((s) => ({ campaigns: s.campaigns.map((c) => (c.id === id ? { ...c, status } : c)) })),
-      addCampaign: (c) => {
-        const id = uid("cmp");
-        set((s) => ({ campaigns: [{ ...c, id, createdAt: DEMO_NOW }, ...s.campaigns] }));
-        return id;
-      },
+        updateEnquiry: (id, patch) => { set((s) => ({ enquiries: s.enquiries.map((e) => (e.id === id ? { ...e, ...patch } : e)) })); save("enquiry", id); },
+        addEnquiry: (e) => {
+          const id = uid("enq");
+          const n = 148 + get().enquiries.filter((x) => !x.id.startsWith("enq1")).length + 1;
+          set((s) => ({ enquiries: [{ ...e, id, number: `ENQ-${aiNow().slice(0, 4)}-${String(n).padStart(4, "0")}`, createdAt: aiNow() }, ...s.enquiries] }));
+          save("enquiry", id);
+          return id;
+        },
 
-      toggleAutomation: (id) => set((s) => ({ automations: s.automations.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a)) })),
-      updateAutomation: (id, patch) => set((s) => ({ automations: s.automations.map((a) => (a.id === id ? { ...a, ...patch } : a)) })),
-      addAutomation: (a) => {
-        const id = uid("au");
-        set((s) => ({ automations: [...s.automations, { ...a, id, runsToday: 0, runsWeek: 0, successRate: 0, lastRunAt: "" }] }));
-        return id;
-      },
+        setCampaignStatus: (id, status) => { set((s) => ({ campaigns: s.campaigns.map((c) => (c.id === id ? { ...c, status } : c)) })); save("campaign", id); },
+        addCampaign: (c) => {
+          const id = uid("cmp");
+          set((s) => ({ campaigns: [{ ...c, id, createdAt: aiNow() }, ...s.campaigns] }));
+          save("campaign", id);
+          return id;
+        },
 
-      decideTask: (id, approve, by) =>
-        set((s) => ({ tasks: s.tasks.map((x) => (x.id === id ? { ...x, status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: DEMO_NOW } : x)) })),
-      retryTask: (id) => set((s) => ({ tasks: s.tasks.map((x) => (x.id === id ? { ...x, status: "running" } : x)) })),
+        toggleAutomation: (id) => { set((s) => ({ automations: s.automations.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a)) })); save("automation", id); },
+        updateAutomation: (id, patch) => { set((s) => ({ automations: s.automations.map((a) => (a.id === id ? { ...a, ...patch } : a)) })); save("automation", id); },
+        addAutomation: (a) => {
+          const id = uid("au");
+          set((s) => ({ automations: [...s.automations, { ...a, id, runsToday: 0, runsWeek: 0, successRate: 0, lastRunAt: "" }] }));
+          save("automation", id);
+          return id;
+        },
 
-      updateSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
+        decideTask: async (id, approve, by, comment) => {
+          const done = get().mode === "api" ? await tenantApi<AiTask>("ai", `/tasks/${encodeURIComponent(id)}/decide`, "POST", { approve, comment }) : null;
+          set((s) => ({ tasks: s.tasks.map((x) => (x.id === id ? done ?? { ...x, status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: DEMO_NOW } : x)) }));
+        },
+        retryTask: (id) => { if (get().mode === "demo") set((s) => ({ tasks: s.tasks.map((x) => (x.id === id ? { ...x, status: "running" } : x)) })); },
 
-      addCall: (c) => {
-        const id = uid("call");
-        set((s) => ({ calls: [{ ...c, id }, ...s.calls] }));
-        return id;
-      },
-    }),
-    { name: "factory-erp-ai", version: 1 },
+        updateSettings: (patch) => { set((s) => ({ settings: { ...s.settings, ...patch } })); save("settings", "settings"); },
+
+        addCall: (c) => {
+          const id = uid("call");
+          set((s) => ({ calls: [{ ...c, id }, ...s.calls] }));
+          return id;
+        },
+      };
+    },
+    {
+      name: "factory-erp-ai", version: 1,
+      // Only the demo is kept in the browser. A company's records stay on the server.
+      partialize: (s) => (s.mode === "demo" ? { agents: s.agents, calls: s.calls, enquiries: s.enquiries, campaigns: s.campaigns, automations: s.automations, tasks: s.tasks, settings: s.settings } : {}),
+    },
   ),
 );
 
 /* ---------------- Helpers ---------------- */
 
-export const AI_NOW = DEMO_NOW;
+/** The current time: real for a signed-in company, fixed for the sample data. */
+export const aiNow = () => (useAi.getState().mode === "api" ? localDateTime() : DEMO_NOW);
 
 export function fmtDuration(sec: number) {
   if (!sec) return "—";

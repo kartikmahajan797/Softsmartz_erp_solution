@@ -9,14 +9,16 @@ import { Breadcrumbs } from "@/components/erp/control-panel";
 import { Card } from "@/components/erp/form-view";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { AI_NOW, type AiAgent, type CallOutcome, KIND_LABEL, OUTCOME_LABEL, useAi } from "@/lib/store/ai";
-import { cn, formatDateTime, formatINR0, formatLakh } from "@/lib/utils";
+import { aiNow, type AiAgent, type CallOutcome, KIND_LABEL, OUTCOME_LABEL, useAi } from "@/lib/store/ai";
+import { cn, formatDateTime, formatLakh } from "@/lib/utils";
+import { AskCard } from "@/components/ai/live";
 
 const STATUS_TONE: Record<AiAgent["status"], Tone> = { live: "success", paused: "warning", draft: "neutral" };
-const TODAY = AI_NOW.slice(0, 10);
 
 export default function AiOverviewPage() {
   const router = useRouter();
+  const TODAY = aiNow().slice(0, 10);
+  const isLive = useAi((s) => s.mode === "api");
   const agents = useAi((s) => s.agents);
   const calls = useAi((s) => s.calls);
   const enquiries = useAi((s) => s.enquiries);
@@ -69,6 +71,7 @@ export default function AiOverviewPage() {
       </div>
 
       <div className="space-y-4 p-3 sm:p-5">
+        {isLive && <AskCard />}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           {kpis.map((k) => {
             const body = (
@@ -185,7 +188,7 @@ export default function AiOverviewPage() {
           </Card>
         </div>
 
-        <p className="text-center text-2xs text-ink-3">Calls cost {formatINR0(calls.reduce((a, c) => a + c.costInr, 0))} so far today. Preview build — sample data, no real calls are placed.</p>
+        {!isLive && <p className="text-center text-2xs text-ink-3">Preview build — sample data, no real calls are placed.</p>}
       </div>
     </div>
   );

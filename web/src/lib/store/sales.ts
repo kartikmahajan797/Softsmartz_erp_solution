@@ -6,6 +6,7 @@ import { company, itemById, type Party, parties, partyById, setRuntimeParties } 
 import { useInventory } from "@/lib/store/inventory";
 import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
+import { type PriceList, usePriceLists } from "@/lib/store/pricelists";
 
 export type SOStatus =
   | "draft"
@@ -212,7 +213,7 @@ const seedDeliveries: DeliveryChallan[] = [
 ];
 
 /** Fields entered when creating or editing a customer. */
-export type CustomerInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays"> & { creditLimit?: number };
+export type CustomerInput = Pick<Party, "name" | "gstin" | "state" | "stateCode" | "city" | "contact" | "phone" | "paymentTermsDays"> & { creditLimit?: number; address?: string; pincode?: string; email?: string };
 
 type Kind = "customer" | "quotation" | "order" | "delivery";
 
@@ -306,14 +307,17 @@ export const useSales = create<SalesState>()((set, get) => {
     ...demoState(),
 
     loadTenant: async () => {
-      const data = await tenantApi<{ customers: Party[]; quotations: Quotation[]; orders: SalesOrder[]; deliveries: DeliveryChallan[] }>("sales", "");
-      setRuntimeParties("sales", data.customers);
-      set({ mode: "api", loaded: true, ...data });
+      const data = await tenantApi<{ customers: Party[]; quotations: Quotation[]; orders: SalesOrder[]; deliveries: DeliveryChallan[]; priceLists: PriceList[] }>("sales", "");
+      const { priceLists, ...records } = data;
+      setRuntimeParties("sales", records.customers);
+      set({ mode: "api", loaded: true, ...records });
+      usePriceLists.getState().setTenantLists(priceLists);
     },
 
     resetToDemo: () => {
       setRuntimeParties("sales", []);
       set(demoState());
+      usePriceLists.getState().resetToDemo();
     },
 
     addCustomer: (c) => {

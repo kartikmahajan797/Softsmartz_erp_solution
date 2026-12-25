@@ -33,6 +33,9 @@ export interface Party {
   city: string;
   contact: string;
   phone: string;
+  address?: string;
+  pincode?: string;
+  email?: string;
   creditLimit?: number;
   paymentTermsDays: number;
   outstanding: number;

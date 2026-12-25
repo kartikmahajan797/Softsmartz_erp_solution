@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select } from "@/components/ui/form";
 import { type AiSettings, type Lang, LANG_LABEL, useAi } from "@/lib/store/ai";
 import { cn, formatINR0 } from "@/lib/utils";
+import { ConnectionsCard } from "@/components/ai/live";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PROVIDERS = [
@@ -50,6 +51,7 @@ function Switch({ id, checked, onChange, label, hint }: { id: string; checked: b
 export default function AiSettingsPage() {
   const saved = useAi((s) => s.settings);
   const agents = useAi((s) => s.agents);
+  const isLive = useAi((s) => s.mode === "api");
   const updateSettings = useAi((s) => s.updateSettings);
   const [f, setF] = React.useState<AiSettings>(saved);
   const voiceAgents = agents.filter((a) => a.kind !== "automation");
@@ -151,11 +153,12 @@ export default function AiSettingsPage() {
             </div>
           </Card>
 
+          {isLive && <p className="rounded-lg bg-warning-bg px-4 py-3 text-sm text-warning">The do-not-call registry is not checked for you. Call only your own customers and vendors about existing business, and check TRAI rules before any promotional calling.</p>}
           <Card title="Compliance & privacy">
             <div className="divide-y divide-line">
-              <Switch id="dnd" checked={f.respectDnd} onChange={(v) => set("respectDnd", v)} label="Respect DND / NCPR registry" hint="Skip numbers registered on the National Customer Preference Register for anything other than transactional calls (TRAI TCCCPR)." />
+              {!isLive && <Switch id="dnd" checked={f.respectDnd} onChange={(v) => set("respectDnd", v)} label="Respect DND / NCPR registry" hint="Skip numbers registered on the National Customer Preference Register for anything other than transactional calls (TRAI TCCCPR)." />}
               <Switch id="ann" checked={f.announceAi} onChange={(v) => set("announceAi", v)} label="Announce “this is an AI assistant”" hint="The agent says it is an automated assistant at the start of every call." />
-              <Switch id="rec" checked={f.recordCalls} onChange={(v) => set("recordCalls", v)} label="Record calls" hint="Callers hear a recording notice. Recordings power transcripts and summaries." />
+              {!isLive && <Switch id="rec" checked={f.recordCalls} onChange={(v) => set("recordCalls", v)} label="Record calls" hint="Callers hear a recording notice. Recordings power transcripts and summaries." />}
               <Switch id="mask" checked={f.maskPhoneNumbers} onChange={(v) => set("maskPhoneNumbers", v)} label="Mask phone numbers for non-admins" hint="Show only the last 4 digits in call logs (DPDP Act data minimisation)." />
             </div>
             <Field label="Keep recordings & transcripts for (days)" layout="vertical" htmlFor="ret" className="mt-3 max-w-xs" hint="Deleted automatically after this period">
@@ -175,14 +178,14 @@ export default function AiSettingsPage() {
                 <Input id="ha" type="number" min={0} value={f.humanApprovalAbove} onChange={(e) => set("humanApprovalAbove", Number(e.target.value) || 0)} />
               </Field>
               <div className="self-end">
-                <Switch id="wa" checked={f.whatsappFallback} onChange={(v) => set("whatsappFallback", v)} label="WhatsApp fallback" hint="If a call isn't answered, send the same message on WhatsApp." />
+                {!isLive && <Switch id="wa" checked={f.whatsappFallback} onChange={(v) => set("whatsappFallback", v)} label="WhatsApp fallback" hint="If a call isn't answered, send the same message on WhatsApp." />}
               </div>
             </div>
           </Card>
         </div>
 
         <div className="space-y-4">
-          <Card title="Phone provider" action={<Badge tone="warning">Not connected</Badge>}>
+          {isLive ? <ConnectionsCard /> : <Card title="Phone provider" action={<Badge tone="warning">Not connected</Badge>}>
             <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-3 text-sm">
               <PhoneOff className="mt-0.5 size-4 shrink-0 text-warning" />
               <span className="text-ink">Agents run in preview mode. Real calls start once a telephony provider is connected.</span>
@@ -199,21 +202,21 @@ export default function AiSettingsPage() {
                 </li>
               ))}
             </ul>
-          </Card>
+          </Card>}
 
           <Card title="Usage & budget">
             <div className="space-y-4">
               <Meter label="Call minutes" used={f.minutesUsed} total={f.monthlyMinutes} format={(n) => n.toLocaleString("en-IN")} />
-              <Meter label="Spend" used={f.spent} total={f.monthlyBudget} format={formatINR0} />
+              {!isLive && <Meter label="Spend" used={f.spent} total={f.monthlyBudget} format={formatINR0} />}
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Monthly minutes" layout="vertical" htmlFor="mm">
                   <Input id="mm" type="number" min={0} value={f.monthlyMinutes} onChange={(e) => set("monthlyMinutes", Number(e.target.value) || 0)} />
                 </Field>
-                <Field label="Monthly budget (₹)" layout="vertical" htmlFor="mb">
+                {!isLive && <Field label="Monthly budget (₹)" layout="vertical" htmlFor="mb">
                   <Input id="mb" type="number" min={0} value={f.monthlyBudget} onChange={(e) => set("monthlyBudget", Number(e.target.value) || 0)} />
-                </Field>
+                </Field>}
               </div>
-              <p className="text-xs text-ink-3">Outbound campaigns pause automatically when the budget is reached. Inbound calls keep being answered.</p>
+              <p className="text-xs text-ink-3">{isLive ? "Outbound calls stop when the monthly minutes are used up. Inbound calls keep being answered. Call charges are billed by your phone provider." : "Outbound campaigns pause automatically when the budget is reached. Inbound calls keep being answered."}</p>
             </div>
           </Card>
         </div>

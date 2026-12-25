@@ -14,9 +14,10 @@ import {
   Req,
 } from "@nestjs/common";
 import type { PoolClient } from "pg";
+import { flushAudit, noteRecord } from "./tenant-audit";
 import { Database } from "./database";
 import type { RequestWithCookies } from "./platform-guard";
-import { requireFeature, requireTenantUser } from "./tenant-guard";
+import { requireFeature, requireTenantUser, type TenantUserIdentity } from "./tenant-guard";
 
 const HR_TABLE = "tenant_hr_records";
 const READ_ROLES = ["owner", "manager", "production", "accountant"];
@@ -161,19 +162,20 @@ async function validateWorkCentreRefs(client: PoolClient, tenantId: string, empl
 
 async function saveRow(
   client: PoolClient,
-  tenantId: string,
-  userId: string,
+  user: TenantUserIdentity,
   kind: string,
   id: string,
   number: string,
   payload: Record<string, unknown>,
 ) {
+  const old = await client.query(`SELECT payload FROM ${HR_TABLE} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, id]);
+  noteRecord(user, "People", kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), number, old.rows[0]?.payload, payload as Record<string, unknown>, { hideValues: true });
   await client.query(
     `INSERT INTO ${HR_TABLE} (tenant_id, kind, id, number, payload, created_by)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6)
      ON CONFLICT (tenant_id, kind, id)
      DO UPDATE SET number = EXCLUDED.number, payload = EXCLUDED.payload, updated_at = now()`,
-    [tenantId, kind, id, number, JSON.stringify(payload), userId],
+    [user.tenantId, kind, id, number, JSON.stringify(payload), user.userId],
   );
 }
 
@@ -325,7 +327,8 @@ export class TenantHrController {
         code,
         activities: [{ id: randomId("act"), at: now(), user: user.name, kind: "created", text: "Employee created" }],
       };
-      await saveRow(client, user.tenantId, user.userId, "employee", id, code, created);
+      await saveRow(client, user, "employee", id, code, created);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return created;
     } catch (error) {
@@ -367,7 +370,8 @@ export class TenantHrController {
         kind: "updated",
         text: "Employee record updated",
       }, ...(current.activities ?? [])].slice(0, 200);
-      await saveRow(client, user.tenantId, user.userId, "employee", id, String(updated.code), updated);
+      await saveRow(client, user, "employee", id, String(updated.code), updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return PAY_ROLES.includes(user.role) ? updated : { ...updated, payRate: 0, labourRate: 0 };
     } catch (error) {
@@ -391,7 +395,8 @@ export class TenantHrController {
         ...current,
         activities: [{ id: randomId("act"), at: now(), user: user.name, kind: "note", text: String(body.text).trim() }, ...(current.activities ?? [])].slice(0, 200),
       };
-      await saveRow(client, user.tenantId, user.userId, "employee", id, String(updated.code), updated);
+      await saveRow(client, user, "employee", id, String(updated.code), updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { ok: true };
     } catch (error) {
@@ -422,7 +427,7 @@ export class TenantHrController {
         throw new BadRequestException("Attendance date is outside the employee's service period");
       }
       const id = `att_${empId}_${date}`;
-      await saveRow(client, user.tenantId, user.userId, "attendance", id, id, record);
+      await saveRow(client, user, "attendance", id, id, record);
       employee.activities = [{
         id: randomId("act"),
         at: now(),
@@ -430,7 +435,8 @@ export class TenantHrController {
         kind: "updated",
         text: `Attendance regularised for ${date}: ${record.status}${record.note ? ` — ${record.note}` : ""}`,
       }, ...(employee.activities ?? [])].slice(0, 200);
-      await saveRow(client, user.tenantId, user.userId, "employee", empId, String(employee.code), employee);
+      await saveRow(client, user, "employee", empId, String(employee.code), employee);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return record;
     } catch (error) {
@@ -471,7 +477,8 @@ export class TenantHrController {
         }
       }
       const value = { weekStart, roster };
-      await saveRow(client, user.tenantId, user.userId, "roster", weekStart, weekStart, value);
+      await saveRow(client, user, "roster", weekStart, weekStart, value);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return value;
     } catch (error) {
@@ -504,7 +511,8 @@ export class TenantHrController {
         }
       }
       const value = { weekStart, roster, publishedAt: now() };
-      await saveRow(client, user.tenantId, user.userId, "roster", weekStart, weekStart, value);
+      await saveRow(client, user, "roster", weekStart, weekStart, value);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return value;
     } catch (error) {
@@ -542,7 +550,8 @@ export class TenantHrController {
         }
       }
       const next = { weekStart: nextWeek, roster: sourceRoster };
-      await saveRow(client, user.tenantId, user.userId, "roster", nextWeek, nextWeek, next);
+      await saveRow(client, user, "roster", nextWeek, nextWeek, next);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return next;
     } catch (error) {
@@ -596,7 +605,8 @@ export class TenantHrController {
         status: "pending",
         appliedBy: user.name,
       };
-      await saveRow(client, user.tenantId, user.userId, "leave", id, String(row.number), row);
+      await saveRow(client, user, "leave", id, String(row.number), row);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return row;
     } catch (error) {
@@ -646,7 +656,8 @@ export class TenantHrController {
         decidedBy: user.name,
         ...(body.comment ? { comment: String(body.comment).trim() } : {}),
       };
-      await saveRow(client, user.tenantId, user.userId, "leave", id, String(current.number ?? id), updated);
+      await saveRow(client, user, "leave", id, String(current.number ?? id), updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return updated;
     } catch (error) {
@@ -679,7 +690,8 @@ export class TenantHrController {
       if (locked.rowCount) throw new ConflictException("Payroll inputs for this month are locked");
       const id = `${month}_${empId}`;
       const value = { id, empId, month, advance: body.advance, goodQty: body.goodQty, incentive: body.incentive };
-      await saveRow(client, user.tenantId, user.userId, "payroll", id, id, value);
+      await saveRow(client, user, "payroll", id, id, value);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return value;
     } catch (error) {
@@ -704,7 +716,8 @@ export class TenantHrController {
       );
       if (existing.rowCount) throw new ConflictException("Payroll month is already locked");
       const value = { month, lockedAt: now(), lockedBy: user.name };
-      await saveRow(client, user.tenantId, user.userId, "payroll_lock", month, month, value);
+      await saveRow(client, user, "payroll_lock", month, month, value);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return value;
     } catch (error) {

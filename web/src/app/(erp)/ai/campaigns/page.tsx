@@ -12,10 +12,11 @@ import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog, Sheet } from "@/components/ui/overlay";
 import { parties } from "@/lib/data/masters";
 import {
-  type AiCampaign, CAMPAIGN_PURPOSE_LABEL, type CampaignStatus, type CampaignTarget, type TargetStatus, useAi,
+  type AiCampaign, aiNow, CAMPAIGN_PURPOSE_LABEL, type CampaignStatus, type CampaignTarget, type TargetStatus, useAi,
 } from "@/lib/store/ai";
-import { ROLES, useApp } from "@/lib/store/app";
+import { useRole } from "@/lib/store/app";
 import { cn, formatDateTime, formatINR, formatLakh } from "@/lib/utils";
+import { liveTargets } from "@/lib/campaign-targets";
 
 const STATUS: Record<CampaignStatus, { tone: Tone; label: string }> = {
   running: { tone: "success", label: "Running" },
@@ -245,20 +246,21 @@ function NewCampaignDialog({ onClose, onCreated }: { onClose: () => void; onCrea
   const agents = allAgents.filter((a) => a.kind === "voice_outbound");
   const addCampaign = useAi((s) => s.addCampaign);
   const settings = useAi((s) => s.settings);
-  const user = ROLES[useApp((s) => s.role)].user;
+  const user = useRole().user;
 
   const [name, setName] = React.useState("");
   const [agentId, setAgentId] = React.useState(agents[0]?.id ?? "");
   const [purpose, setPurpose] = React.useState<Purpose>("payment");
   const [audience, setAudience] = React.useState(AUDIENCES[0].key);
-  const [date, setDate] = React.useState("2026-10-03");
+  const [date, setDate] = React.useState(() => aiNow().slice(0, 10));
   const [time, setTime] = React.useState("10:30");
   const [from, setFrom] = React.useState(settings.callingWindow.from);
   const [to, setTo] = React.useState(settings.callingWindow.to);
   const [attempts, setAttempts] = React.useState("3");
   const [errors, setErrors] = React.useState<Record<string, string>>({});
 
-  const targets = React.useMemo(() => previewTargets(purpose), [purpose]);
+  const isLive = useAi((s) => s.mode === "api");
+  const targets = React.useMemo(() => (isLive ? liveTargets(audience) : previewTargets(purpose)), [isLive, audience, purpose]);
   const audienceLabel = AUDIENCES.find((a) => a.key === audience)?.label ?? "";
 
   const choosePurpose = (p: Purpose) => {
@@ -271,13 +273,14 @@ function NewCampaignDialog({ onClose, onCreated }: { onClose: () => void; onCrea
     const e: Record<string, string> = {};
     if (!name.trim()) e.name = "Required";
     if (!agentId) e.agent = "Choose an outbound agent";
+    if (isLive && !targets.length) e.name = "Nobody is in this audience today";
     if (from >= to) e.window = "End must be after start";
     if (from < settings.callingWindow.from || to > settings.callingWindow.to) e.window = `Must be within ${settings.callingWindow.from}–${settings.callingWindow.to} (AI settings)`;
     setErrors(e);
     if (Object.keys(e).length) return;
     const id = addCampaign({
       name: name.trim(), agentId, purpose, status: start ? "running" : "scheduled", audience: audienceLabel,
-      startAt: `${date}T${time}:00`, window: { from, to }, maxAttempts: Number(attempts), createdBy: user, targets,
+      startAt: start && isLive ? aiNow() : `${date}T${time}:00`, window: { from, to }, maxAttempts: Number(attempts), createdBy: user, targets,
     });
     toast.success(start ? "Campaign started" : "Campaign scheduled", { description: `${targets.length} contacts · ${formatDateTime(`${date}T${time}:00`)}` });
     onCreated(id);
@@ -350,7 +353,7 @@ function NewCampaignDialog({ onClose, onCreated }: { onClose: () => void; onCrea
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-2xs text-ink-3">{settings.respectDnd ? "DND numbers will be skipped and sent WhatsApp instead. " : ""}Contacts are re-checked when the campaign starts.</p>
+        <p className="mt-2 text-2xs text-ink-3">{isLive ? "People without a phone number are left out. " : settings.respectDnd ? "DND numbers will be skipped and sent WhatsApp instead. " : ""}{!isLive && "Contacts are re-checked when the campaign starts."}</p>
       </div>
     </Dialog>
   );

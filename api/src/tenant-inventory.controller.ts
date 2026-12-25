@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Param, Put, Req } from "@nestjs/common";
 import { Database } from "./database";
 import type { RequestWithCookies } from "./platform-guard";
+import { hidesCost, maskAdjustment, maskItem, maskMovement, restoreCosts } from "./tenant-costs";
 import { requireFeature, requireTenantUser } from "./tenant-guard";
 import { checkWrite, isDate, isNonNeg, isNum, isReq, isStr, type KindSpec, listRecords, saveRecord, TABLES, today } from "./tenant-records";
 
@@ -114,11 +115,13 @@ export class TenantInventoryController {
     const user = await requireTenantUser(this.database, request);
     requireFeature(user, "core.erp");
     const of = await listRecords(this.database, TABLES.inventory, user.tenantId);
+    const hide = hidesCost(user.role);
+    const show = (kind: string, mask: (r: any) => any) => (hide ? of(kind).map(mask) : of(kind));
     return {
       warehouses: of("warehouse").reverse(),
-      items: of("item").reverse(),
-      movements: of("movement"),
-      adjustments: [...of("adjustment"), ...of("transfer")].sort((a, b) => String(b.date).localeCompare(String(a.date))),
+      items: show("item", maskItem).reverse(),
+      movements: show("movement", maskMovement),
+      adjustments: [...show("adjustment", maskAdjustment), ...show("transfer", maskAdjustment)].sort((a, b) => String(b.date).localeCompare(String(a.date))),
       counts: of("count"),
     };
   }
@@ -128,6 +131,8 @@ export class TenantInventoryController {
     const user = await requireTenantUser(this.database, request);
     requireFeature(user, "core.erp");
     const record = checkWrite(user, kind === "movement" ? MOVEMENT_ROLES : WRITE_ROLES, id, body?.record);
-    return saveRecord(this.database, TABLES.inventory, user, KINDS, kind, id, record);
+    if (!hidesCost(user.role)) return saveRecord(this.database, TABLES.inventory, user, KINDS, kind, id, record);
+    const saved = await saveRecord(this.database, TABLES.inventory, user, KINDS, kind, id, await restoreCosts(this.database.pool, user.tenantId, kind, id, record));
+    return kind === "item" ? maskItem(saved) : kind === "movement" ? maskMovement(saved) : kind === "adjustment" ? maskAdjustment(saved) : saved;
   }
 }

@@ -10,7 +10,7 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/form";
 import { ROLES, useApp } from "@/lib/store/app";
-import { type AiTask, AI_NOW, type TaskStatus, useAi } from "@/lib/store/ai";
+import { type AiTask, aiNow, type TaskStatus, useAi } from "@/lib/store/ai";
 import { cn, formatDateTime, formatINR } from "@/lib/utils";
 
 const KIND_LABEL: Record<AiTask["kind"], string> = {
@@ -38,7 +38,7 @@ const inTab = (t: AiTask, tab: Tab) =>
   tab === "pending" ? t.status === "pending_approval" : tab === "running" ? t.status === "running" : ["done", "approved", "rejected", "failed"].includes(t.status);
 
 function age(iso: string) {
-  const h = Math.max(0, Math.round((Date.parse(AI_NOW) - Date.parse(iso)) / 36e5));
+  const h = Math.max(0, Math.round((Date.parse(aiNow()) - Date.parse(iso)) / 36e5));
   return h < 1 ? "just now" : h < 24 ? `${h} h` : `${Math.round(h / 24)} d`;
 }
 
@@ -59,13 +59,18 @@ export default function AiTasksPage() {
   const counts: Record<Tab, number> = { pending: tasks.filter((t) => inTab(t, "pending")).length, running: tasks.filter((t) => inTab(t, "running")).length, history: tasks.filter((t) => inTab(t, "history")).length };
   const agentsWithTasks = agents.filter((a) => tasks.some((t) => t.agentId === a.id && inTab(t, tab)));
 
-  const act = (approve: boolean) => {
+  const act = async (approve: boolean) => {
     if (!current) return;
     if (!approve && !comment.trim()) {
       toast.error("Add a reason so the agent can learn from it");
       return;
     }
-    decide(current.id, approve, user);
+    try {
+      await decide(current.id, approve, user, comment.trim());
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not save the decision");
+      return;
+    }
     toast.success(approve ? `Approved: ${current.title}` : `Rejected: ${current.title}`, {
       description: approve ? `${agentName(current.agentId)} will carry out the next step` : "The agent will not take this action",
     });
@@ -183,8 +188,8 @@ export default function AiTasksPage() {
                     <label htmlFor="tk-c" className="text-sm font-medium text-ink-2">Comment <span className="font-normal text-ink-3">(required to reject)</span></label>
                     <Textarea id="tk-c" rows={3} className="mt-1.5" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="e.g. Use ₹215 instead — customer is on a 2-year contract" />
                     <div className="mt-3 flex justify-end gap-2">
-                      <Button variant="danger" onClick={() => act(false)}><X /> Reject</Button>
-                      <Button variant="primary" onClick={() => act(true)}><Check /> Approve</Button>
+                      <Button variant="danger" onClick={() => void act(false)}><X /> Reject</Button>
+                      <Button variant="primary" onClick={() => void act(true)}><Check /> Approve</Button>
                     </div>
                   </div>
                 )}

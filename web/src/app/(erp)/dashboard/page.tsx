@@ -29,7 +29,8 @@ import { Button } from "@/components/ui/button";
 import { items, partyById, workCentres } from "@/lib/data/masters";
 import { useApp, useRole } from "@/lib/store/app";
 import { soTotals, useSales } from "@/lib/store/sales";
-import { cn, daysBetween, formatDate, formatLakh, formatNum, TODAY } from "@/lib/utils";
+import { cn, daysBetween, formatDate, formatLakh, formatNum, TODAY, nowMs } from "@/lib/utils";
+import { LiveDashboard } from "@/components/dashboard/live-dashboard";
 
 /* Shop-floor aggregates for today (would come from the daily aggregate tables, arch §7). */
 const hourly = [
@@ -73,6 +74,11 @@ const recent = [
 ];
 
 export default function DashboardPage() {
+  const live = useApp((s) => !!s.session);
+  return live ? <LiveDashboard /> : <DemoDashboard />;
+}
+
+function DemoDashboard() {
   const role = useRole();
   const seesFinance = role.modules.includes("finance");
   const lang = useApp((s) => s.lang);
@@ -104,7 +110,7 @@ export default function DashboardPage() {
   const down = workCentres.filter((w) => w.status === "down").length;
   const approvals = orders.filter((o) => o.status === "pending_approval").length + 2;
 
-  const hour = 14;
+  const hour = new Date(nowMs()).getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
 
   return (
@@ -121,7 +127,8 @@ export default function DashboardPage() {
               {greeting}, {role.user.split(" ")[0]}
             </h1>
             <p className="mt-0.5 text-sm text-ink-3">
-              Friday, {formatDate(TODAY)} · Shift A running (07:00-15:30) · data as of 14:02
+              {new Date(nowMs()).toLocaleDateString("en-IN", { weekday: "long" })}, {formatDate(TODAY)}
+              {" · Shift A running (07:00-15:30) · data as of 14:02"}
             </p>
           </div>
           <div className="flex items-center gap-2">

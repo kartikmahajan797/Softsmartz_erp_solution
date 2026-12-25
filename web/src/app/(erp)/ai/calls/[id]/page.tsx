@@ -106,6 +106,10 @@ export default function AiCallDetailPage() {
   const agent = useAi((s) => s.agents.find((a) => a.id === call?.agentId));
   const enquiries = useAi((s) => s.enquiries);
   const addEnquiry = useAi((s) => s.addEnquiry);
+  const isLive = useAi((s) => s.mode === "api");
+  const placeCall = useAi((s) => s.placeCall);
+  // The same agent if it makes calls, else any outbound agent that is live.
+  const caller = useAi((s) => s.agents.find((a) => a.id === call?.agentId && a.kind === "voice_outbound" && a.status === "live") ?? s.agents.find((a) => a.kind === "voice_outbound" && a.status === "live"));
   const user = ROLES[useApp((s) => s.role)].user;
   const [pos, setPos] = React.useState(0);
   const [reviewed, setReviewed] = React.useState(false);
@@ -130,7 +134,7 @@ export default function AiCallDetailPage() {
       source: "call", callId: call.id, company: (field("Company") || call.company || call.name).replace(/\s*\(new\)$/, ""),
       contact: call.name, phone: call.phone, email: field("Email") || undefined, city: (field("Ship to") || "").split(",")[0],
       product: field("Part") || "To be confirmed", spec: [field("Material"), field("Samples") && `Samples: ${field("Samples")}`].filter(Boolean).join(" · ") || "From call",
-      qty, uom: qtyText.includes("month") ? "nos / month" : "nos", requiredBy: "2026-10-31", status: "new", score: 60,
+      qty, uom: qtyText.includes("month") ? "nos / month" : "nos", requiredBy: isLive ? "" : "2026-10-31", status: "new", score: 60,
       aiNote: call.summary, estValue: 0, assignedTo: user,
     });
     toast.success("Enquiry created from this call");
@@ -142,13 +146,13 @@ export default function AiCallDetailPage() {
       crumbs={[{ label: "AI Agents", href: "/ai" }, { label: "Call log", href: "/ai/calls" }, { label: `${call.name} · ${formatDateTime(call.startedAt)}` }]}
       actions={
         <>
-          {live ? (
+          {live ? !isLive && (
             <>
               <Button variant="primary" onClick={() => toast("Listening in", { description: "You can hear the call; the caller cannot hear you." })}><Headphones /> Listen in</Button>
               <Button onClick={() => toast.success("Call transferred to you", { description: "The AI agent has left the call." })}><Hand /> Take over call</Button>
             </>
           ) : (
-            <Button variant="primary" onClick={() => toast.success(`Calling ${call.name}`, { description: `${agent?.name ?? "Agent"} will call ${call.phone} now` })}><PhoneCall /> Call back now</Button>
+            <Button variant="primary" disabled={isLive && !caller} onClick={() => { if (!isLive) { toast.success(`Calling ${call.name}`, { description: `${agent?.name ?? "Agent"} will call ${call.phone} now` }); return; } placeCall({ agentId: caller!.id, callId: call.id }).then(() => toast.success(`${caller!.name} is calling ${call.name}`), (e) => toast.error(e instanceof Error ? e.message : "Could not call")); }}><PhoneCall /> Call back now</Button>
           )}
           {linkedEnquiry ? (
             <Button onClick={() => router.push("/ai/enquiries")}><ExternalLink /> {linkedEnquiry.number}</Button>

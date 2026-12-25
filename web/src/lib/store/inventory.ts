@@ -6,6 +6,7 @@ import { defaultWarehouse, isFreeStock, type Item, partyById, setRuntimeItems, s
 import { useApp } from "@/lib/store/app";
 import { createRecordSync, tenantApi } from "@/lib/tenant-sync";
 import { TODAY } from "@/lib/utils";
+import { toast } from "sonner";
 
 /* ---------------- Types (arch §11: stock_movements, stock_balances) ---------------- */
 
@@ -293,6 +294,15 @@ export const useInventory = create<InventoryState>()((set, get) => {
     made.forEach((m) => sync("movement", m.id));
     return made;
   };
+  /** Save a record and only then run `next`. If the server refuses (say, an approval), reload and leave stock alone. */
+  const afterSaved = (kind: "adjustment" | "transfer" | "count", rid: string, next: () => void) => {
+    if (!api()) return next();
+    const record = (kind === "count" ? get().counts : get().adjustments).find((x) => x.id === rid);
+    void tenantApi("inventory", `/${kind}/${encodeURIComponent(rid)}`, "PUT", { record }).then(next, (error) => {
+      toast.error(error instanceof Error ? error.message : "Could not save the change");
+      void get().loadTenant().catch(() => undefined);
+    });
+  };
   const saveCount = (sid: string) => sync("count", sid);
 
   // Other modules see the sample items with live stock figures from the start.
@@ -386,10 +396,9 @@ export const useInventory = create<InventoryState>()((set, get) => {
       const a = get().adjustments.find((x) => x.id === aid);
       if (!a || a.status !== "pending_approval") return;
       put((s) => ({ adjustments: s.adjustments.map((x) => (x.id === aid ? { ...x, status: approve ? "posted" : "rejected", decidedBy: user } : x)) }));
-      sync(a.kind, aid);
-      if (!approve) return;
       const cost = a.rate ?? costOf(get(), a.itemId, a.batch);
-      post([{ itemId: a.itemId, warehouseId: a.fromWh, batch: a.batch, type: a.reason === "OPEN" ? "opening" : "adjustment", qty: a.qty, unitCost: cost, doc: a.number, by: a.by }]);
+      const move = () => post([{ itemId: a.itemId, warehouseId: a.fromWh, batch: a.batch, type: a.reason === "OPEN" ? "opening" : "adjustment", qty: a.qty, unitCost: cost, doc: a.number, by: a.by }]);
+      afterSaved(a.kind, aid, () => { if (approve) move(); });
     },
 
     setCountLine: (sid, lid, counted) => {
@@ -425,8 +434,7 @@ export const useInventory = create<InventoryState>()((set, get) => {
         .filter(({ v }) => v !== 0)
         .map(({ l, v }) => ({ itemId: l.itemId, warehouseId: c.warehouseId, batch: l.batch, type: "count_variance" as const, qty: v, unitCost: costOf(get(), l.itemId, l.batch), doc: c.number, by: user }));
       put((s) => ({ counts: s.counts.map((x) => (x.id === sid ? { ...x, status: "posted" } : x)) }));
-      saveCount(sid);
-      post(moves);
+      afterSaved("count", sid, () => post(moves));
     },
     newCount: (warehouseId, user) => {
       const lines = get()

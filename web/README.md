@@ -27,6 +27,18 @@ npm run start:dev
 
 In another terminal, run the web app as above. Sign in at `/platform/login` using `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, and the current code from your authenticator app. For local setup, copy the Base32 secret from `api/.env` into your authenticator app. The web app proxies `/api/*` to the local API. New tenant onboarding and authentication audit events are database-backed; the existing sample tenants, billing, and support records remain demo data.
 
+### Messages (optional)
+
+Payment reminders are sent by the API when these are set in `api/.env`. Without them the app still offers an "Open in WhatsApp" link for each customer.
+
+| Variable | What |
+| --- | --- |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID` | Meta WhatsApp Cloud API credentials |
+| `WHATSAPP_TEMPLATE`, `WHATSAPP_TEMPLATE_LANG` | An approved template whose body has one `{{1}}` for the message text; language defaults to `en` |
+| `SMTP_URL`, `MAIL_FROM` | Email, e.g. `smtps://user:password@smtp.example.com` |
+
+SMS has no provider yet. e-Invoice and e-way bill numbers come from the government portals: the app makes the JSON file to upload and records the number, because no GST provider (GSP) is connected.
+
 Platform migration sequence:
 
 1. Staff authentication, TOTP verification, sessions, login/logout audit, and tenant onboarding (implemented).

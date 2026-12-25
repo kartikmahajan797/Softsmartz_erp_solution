@@ -1,9 +1,10 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, NotFoundException, Param, Post, Put, Req } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
+import { flushAudit, noteRecord } from "./tenant-audit";
 import { Database } from "./database";
 import type { RequestWithCookies } from "./platform-guard";
-import { requireFeature, requireTenantUser } from "./tenant-guard";
+import { requireFeature, requireTenantUser, type TenantUserIdentity } from "./tenant-guard";
 import { checkWrite, fy, isDate, isNonNeg, isReq, isStr, today } from "./tenant-records";
 
 const JW_TABLE = "tenant_jobwork_records";
@@ -42,13 +43,15 @@ async function getChallan(client: PoolClient, tenantId: string, id: string, lock
   return result.rows[0]?.payload as JsonRecord | undefined;
 }
 
-async function putChallan(client: PoolClient, tenantId: string, userId: string, challan: JsonRecord) {
+async function putChallan(client: PoolClient, user: TenantUserIdentity, challan: JsonRecord) {
+  const old = await client.query(`SELECT payload FROM ${JW_TABLE} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, "challan", challan.id]);
+  noteRecord(user, "Job-work", "Job-work challan", challan.number, old.rows[0]?.payload, challan as Record<string, unknown>);
   await client.query(
     `INSERT INTO ${JW_TABLE} (tenant_id, kind, id, number, payload, created_by)
      VALUES ($1, 'challan', $2, $3, $4::jsonb, $5)
      ON CONFLICT (tenant_id, kind, id)
      DO UPDATE SET number = EXCLUDED.number, payload = EXCLUDED.payload, updated_at = now()`,
-    [tenantId, challan.id, challan.number, JSON.stringify(challan), userId],
+    [user.tenantId, challan.id, challan.number, JSON.stringify(challan), user.userId],
   );
 }
 
@@ -262,7 +265,8 @@ export class TenantJobworkController {
         receipts: current?.receipts ?? [],
         activities,
       } as JsonRecord;
-      await putChallan(client, user.tenantId, user.userId, challan);
+      await putChallan(client, user, challan);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return challan;
     } catch (error) {
@@ -364,7 +368,8 @@ export class TenantJobworkController {
           text: `Challan issued · stock moved to job-worker warehouse${ewayBill ? ` · external e-way bill ${ewayBill.number} recorded` : ""}`,
         }, ...(challan.activities as unknown[])],
       } as JsonRecord;
-      await putChallan(client, user.tenantId, user.userId, updated);
+      await putChallan(client, user, updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { challan: updated, jobWorkerWarehouse: jobWorkerWarehouse.record };
     } catch (error) {
@@ -519,7 +524,8 @@ export class TenantJobworkController {
           text: `Receipt ${receipt.number} posted · ${receiptLines.length} line(s) recorded`,
         }, ...(challan.activities as unknown[])],
       } as JsonRecord;
-      await putChallan(client, user.tenantId, user.userId, updated);
+      await putChallan(client, user, updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return { challan: updated, receipt };
     } catch (error) {
@@ -551,7 +557,8 @@ export class TenantJobworkController {
           text: String(body.text).trim(),
         }, ...(challan.activities as unknown[])].slice(0, 1000),
       } as JsonRecord;
-      await putChallan(client, user.tenantId, user.userId, updated);
+      await putChallan(client, user, updated);
+      await flushAudit(client, user);
       await client.query("COMMIT");
       return updated;
     } catch (error) {

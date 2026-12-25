@@ -1,6 +1,9 @@
+"use client";
+
 import * as React from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useTr } from "@/lib/hindi";
 
 const control =
   "w-full rounded-md border border-line-strong bg-surface text-sm text-ink placeholder:text-ink-3 shadow-xs transition-colors " +
@@ -65,6 +68,7 @@ export function Field({
   className?: string;
   htmlFor?: string;
 }) {
+  const tr = useTr();
   return (
     <div
       className={cn(
@@ -73,7 +77,7 @@ export function Field({
       )}
     >
       <label htmlFor={htmlFor} className={cn("text-sm font-medium text-ink-2", layout === "horizontal" && "pt-1.5")}>
-        {label}
+        {tr(label)}
         {required && <span className="ml-0.5 text-danger">*</span>}
       </label>
       <div className="min-w-0">

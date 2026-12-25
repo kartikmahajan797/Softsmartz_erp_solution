@@ -11,7 +11,7 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
-import { ROLES, useApp } from "@/lib/store/app";
+import { ROLES, useRole } from "@/lib/store/app";
 import { type AgentKind, type AiAgent, KIND_LABEL, type Lang, LANG_LABEL, useAi } from "@/lib/store/ai";
 import { cn, formatDateTime } from "@/lib/utils";
 
@@ -125,13 +125,14 @@ export default function AgentsPage() {
 
 function NewAgentDialog({ onClose }: { onClose: () => void }) {
   const router = useRouter();
-  const role = useApp((s) => s.role);
+  const me = useRole().user;
+  const isLive = useAi((s) => s.mode === "api");
   const addAgent = useAi((s) => s.addAgent);
   const [name, setName] = React.useState("");
   const [kind, setKind] = React.useState<AgentKind>("voice_outbound");
   const [description, setDescription] = React.useState("");
   const [langs, setLangs] = React.useState<Lang[]>(["en", "hi"]);
-  const [owner, setOwner] = React.useState(ROLES[role].user);
+  const [owner, setOwner] = React.useState(me);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
 
   const create = () => {
@@ -183,7 +184,7 @@ function NewAgentDialog({ onClose }: { onClose: () => void }) {
         </Field>
         <Field label="Owner" layout="vertical" htmlFor="na-o" hint="Gets escalations and approves its tasks">
           <Select id="na-o" value={owner} onChange={(e) => setOwner(e.target.value)}>
-            {Object.values(ROLES).map((r) => <option key={r.key} value={r.user}>{r.user} · {r.label}</option>)}
+            {isLive ? <option>{me}</option> : Object.values(ROLES).map((r) => <option key={r.key} value={r.user}>{r.user} · {r.label}</option>)}
           </Select>
         </Field>
       </div>

@@ -37,6 +37,7 @@ import { moduleForPath } from "@/lib/nav";
 import { company } from "@/lib/data/masters";
 import { cn, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
+import { useAlerts } from "@/lib/alerts";
 
 export function Header({
   onOpenLauncher,
@@ -129,7 +130,7 @@ export function Header({
             onClick={() => {
               const next = lang === "en" ? "hi" : "en";
               setLang(next);
-              toast.success(next === "hi" ? "भाषा: हिन्दी (master names shown in Hindi)" : "Language: English");
+              toast.success(next === "hi" ? "भाषा: हिन्दी" : "Language: English");
             }}
             aria-label="Toggle language"
           >
@@ -195,7 +196,11 @@ const kindIcon = {
 
 function Notifications() {
   const role = useRole();
-  const all = useApp((s) => s.notifications);
+  const demo = useApp((s) => s.notifications);
+  const live = useApp((s) => !!s.session);
+  const alerts = useAlerts();
+  const readAlerts = useApp((s) => s.readAlerts);
+  const all: typeof demo = live ? alerts.map((a) => ({ id: a.id, kind: "alert", title: a.title, body: a.body, href: a.href, at: "", read: readAlerts.includes(a.id) })) : demo;
   const notifications = all.filter((n) => {
     const m = n.href ? moduleForPath(n.href) : undefined;
     return !m || role.modules.includes(m.key);
@@ -219,11 +224,12 @@ function Notifications() {
       <PopoverContent className="w-[380px]">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <div className="text-sm font-semibold">Notifications</div>
-          <button className="text-xs font-medium text-primary-700 hover:underline" onClick={markAllRead}>
+          <button className="text-xs font-medium text-primary-700 hover:underline" onClick={() => (live ? alerts.forEach((a) => markRead(a.id)) : markAllRead())}>
             Mark all read
           </button>
         </div>
         <ul className="scroll-thin max-h-[420px] overflow-y-auto">
+          {notifications.length === 0 && <li className="px-4 py-8 text-center text-sm text-ink-3">Nothing needs attention.</li>}
           {notifications.map((n) => (
             <li key={n.id}>
               <Link
@@ -235,7 +241,7 @@ function Notifications() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium text-ink">{n.title}</span>
                   <span className="mt-0.5 block text-xs text-ink-2">{n.body}</span>
-                  <span className="mt-1 block text-2xs text-ink-3">{formatDateTime(n.at)}</span>
+                  <span className="mt-1 block text-2xs text-ink-3">{n.at && formatDateTime(n.at)}</span>
                 </span>
                 {!n.read && <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary-600" />}
               </Link>

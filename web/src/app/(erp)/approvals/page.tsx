@@ -13,7 +13,8 @@ import { useApp, useRole } from "@/lib/store/app";
 import { APPROVAL_TYPE_LABEL, type ApprovalType, useApprovals } from "@/lib/store/approvals";
 import { useFinance } from "@/lib/store/finance";
 import { useSales } from "@/lib/store/sales";
-import { cn, formatDateTime, formatINR } from "@/lib/utils";
+import { cn, formatDateTime, formatINR, nowMs } from "@/lib/utils";
+import { canDecide, decideLive, useLiveApprovals } from "@/lib/live-approvals";
 
 const TYPE_TONE: Record<ApprovalType, "warning" | "info" | "progress" | "danger" | "brand"> = {
   purchase_order: "info",
@@ -24,13 +25,16 @@ const TYPE_TONE: Record<ApprovalType, "warning" | "info" | "progress" | "danger"
 };
 
 function age(iso: string) {
-  const h = Math.max(0, Math.round((Date.parse("2026-10-02T14:05:00") - Date.parse(iso)) / 36e5));
+  const h = Math.max(0, Math.round((nowMs() - Date.parse(iso)) / 36e5));
   return h < 1 ? "just now" : h < 24 ? `${h} h` : `${Math.round(h / 24)} d`;
 }
 
 export default function ApprovalsPage() {
   const role = useRole();
-  const requests = useApprovals((s) => s.requests);
+  const demoRequests = useApprovals((s) => s.requests);
+  const live = useApp((s) => !!s.session);
+  const liveRequests = useLiveApprovals();
+  const requests = live ? liveRequests : demoRequests;
   const decide = useApprovals((s) => s.decide);
   const push = useApp((s) => s.pushNotification);
   const [tab, setTab] = React.useState<"pending" | "history">("pending");
@@ -48,6 +52,12 @@ export default function ApprovalsPage() {
   const act = (status: "approved" | "rejected") => {
     if (!current) return;
     if (status === "rejected" && !comment.trim()) return toast.error("Add a comment to reject", { description: "The requester sees it in the audit trail" });
+    if (live) {
+      decideLive(current, status === "approved", role.user, comment.trim());
+      setComment("");
+      setSel(null);
+      return;
+    }
     decide(current.id, status, role.user, comment.trim());
     if (status === "approved" && current.target?.kind === "sales_order") {
       useSales.getState().setStatus(current.target.id, "confirmed", role.user, `Credit override approved${comment ? ` — ${comment}` : ""}`, "approved");
@@ -150,8 +160,8 @@ export default function ApprovalsPage() {
                   </dl>
 
                   {current.status === "pending" && (
-                    role.approves ? (
-                      ownRequest ? (
+                    (live ? canDecide(current, role.key) : role.approves) ? (
+                      !live && ownRequest ? (
                         <p className="rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">You raised this request. Segregation of duties: another approver must decide.</p>
                       ) : (
                         <div className="border-t border-line pt-4">
@@ -165,7 +175,7 @@ export default function ApprovalsPage() {
                         </div>
                       )
                     ) : (
-                      <p className="rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">Your role ({role.label}) cannot approve. The Owner or Production head decides.</p>
+                      <p className="rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">Your role ({role.label}) cannot approve this. {live ? "The approver set in Approval rules decides." : "The Owner or Production head decides."}</p>
                     )
                   )}
                 </div>

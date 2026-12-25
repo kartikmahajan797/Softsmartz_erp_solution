@@ -20,7 +20,7 @@ const lines = (v: unknown, check: (l: Record<string, unknown>) => boolean) =>
 const activities = (v: unknown) => Array.isArray(v) && v.length <= 1000;
 const strings = (v: unknown) => Array.isArray(v) && v.length <= 200 && v.every((x) => isStr(x, 40));
 
-const KINDS: Record<string, KindSpec> = {
+export const PURCHASE_KINDS: Record<string, KindSpec> = {
   vendor: {
     numberField: "code",
     series: () => ({ prefix: "V-", width: 4 }),
@@ -116,6 +116,6 @@ export class TenantPurchaseController {
     const user = await requireTenantUser(this.database, request);
     requireFeature(user, "core.erp");
     const record = checkWrite(user, WRITE_ROLES, id, body?.record);
-    return saveRecord(this.database, TABLES.purchase, user, KINDS, kind, id, record);
+    return saveRecord(this.database, TABLES.purchase, user, PURCHASE_KINDS, kind, id, record);
   }
 }

@@ -13,10 +13,11 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
 import {
-  AGENT_TOOLS, AI_NOW, type AiAgent, type AiCall, type CallOutcome, fmtDuration, KIND_LABEL, type Lang, LANG_LABEL, OUTCOME_LABEL,
+  AGENT_TOOLS, aiNow, type AiAgent, type AiCall, type CallOutcome, fmtDuration, KIND_LABEL, type Lang, LANG_LABEL, OUTCOME_LABEL,
   type TranscriptLine, useAi,
 } from "@/lib/store/ai";
 import { cn, formatDateTime, formatINR0 } from "@/lib/utils";
+import { LiveAgentTest, LiveRun } from "@/components/ai/live";
 
 const STATUS: Record<AiAgent["status"], { tone: Tone; label: string }> = {
   live: { tone: "success", label: "Live" },
@@ -46,6 +47,7 @@ function AgentView({ agent }: { agent: AiAgent }) {
   const tasks = useAi((s) => s.tasks);
   const automations = useAi((s) => s.automations);
   const voice = agent.kind !== "automation";
+  const isLive = useAi((s) => s.mode === "api");
   const myCalls = calls.filter((c) => c.agentId === agent.id);
   const myTasks = tasks.filter((t) => t.agentId === agent.id);
 
@@ -94,7 +96,7 @@ function AgentView({ agent }: { agent: AiAgent }) {
           tabs={[
             { key: "setup", label: "Setup", content: <SetupTab agent={agent} /> },
             { key: "tools", label: "Tools & guardrails", count: agent.tools.length, content: <ToolsTab agent={agent} /> },
-            { key: "test", label: voice ? "Test call" : "Dry run", content: voice ? <CallSimulator agent={agent} /> : <DryRun agent={agent} automations={automations.filter((a) => a.agentId === agent.id)} /> },
+            { key: "test", label: voice ? "Test call" : isLive ? "Run" : "Dry run", content: voice ? (isLive ? <LiveAgentTest agent={agent} /> : <CallSimulator agent={agent} />) : isLive ? <LiveRun automations={automations.filter((a) => a.agentId === agent.id)} /> : <DryRun agent={agent} automations={automations.filter((a) => a.agentId === agent.id)} /> },
             { key: "activity", label: "Activity", count: myCalls.length + myTasks.length, content: <ActivityTab calls={myCalls} tasks={myTasks} /> },
             { key: "performance", label: "Performance", content: <PerformanceTab agent={agent} calls={myCalls} /> },
           ]}
@@ -378,7 +380,7 @@ function CallSimulator({ agent }: { agent: AiAgent }) {
     const facts = Object.entries(sim.facts).map(([label, value]) => ({ label, value }));
     const call: Omit<AiCall, "id"> = {
       agentId: agent.id, direction: agent.kind === "voice_inbound" ? "inbound" : "outbound", name: "Test caller", company: "Test call (browser)", phone: "Browser",
-      startedAt: AI_NOW, durationSec: Math.max(seconds, 5), status: "completed", outcome: sim.outcome, sentiment: sim.outcome === "escalated" || sim.outcome === "complaint" ? "negative" : "neutral",
+      startedAt: aiNow(), durationSec: Math.max(seconds, 5), status: "completed", outcome: sim.outcome, sentiment: sim.outcome === "escalated" || sim.outcome === "complaint" ? "negative" : "neutral",
       language: agent.languages[0] ?? "en",
       summary: `Test call with ${agent.name}: ${lines.filter((l) => l.from === "customer").length} caller turns. Outcome: ${OUTCOME_LABEL[sim.outcome]}.${facts.length ? ` Captured ${facts.map((f) => `${f.label.toLowerCase()} ${f.value}`).join(", ")}.` : ""}`,
       transcript: lines, extracted: facts, actions: [], costInr: 0,

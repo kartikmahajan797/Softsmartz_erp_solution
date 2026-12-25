@@ -1,3 +1,4 @@
+import { localDate } from "@/lib/platform-clock";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -44,8 +45,25 @@ export function daysBetween(from: string, to: string) {
   return Math.round((Date.parse(to.slice(0, 10)) - Date.parse(from.slice(0, 10))) / 864e5);
 }
 
-/** The app's fixed "today" so mock data reads consistently. */
-export const TODAY = "2026-10-02";
+/** Demo sign-ins see sample data written around this date, so their "today" stays fixed. */
+const DEMO_TODAY = "2026-10-02";
+const DEMO_NOW = "2026-10-02T14:05:00";
+let realClock = false;
+
+/**
+ * Today's date (local, "YYYY-MM-DD"): the real date for a signed-in company, the fixed demo date otherwise.
+ * Importers see changes (live binding), so read it when needed and never copy it into a module-level constant.
+ */
+export let TODAY = DEMO_TODAY;
+
+/** Current time in ms, on the same clock as TODAY. */
+export const nowMs = () => (realClock ? Date.now() : Date.parse(DEMO_NOW));
+
+/** Point TODAY at the real clock or the demo date. Call again to roll over at midnight. */
+export function syncClock(real: boolean) {
+  realClock = real;
+  TODAY = real ? localDate() : DEMO_TODAY;
+}
 
 /** Indian financial year label for a date: FY 2026-27. */
 export function fiscalYear(iso: string) {

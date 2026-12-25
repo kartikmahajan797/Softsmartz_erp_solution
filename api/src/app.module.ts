@@ -14,11 +14,18 @@ import { TenantManufacturingController } from "./tenant-manufacturing.controller
 import { TenantJobworkController } from "./tenant-jobwork.controller";
 import { TenantHrController } from "./tenant-hr.controller";
 import { TenantFinanceController } from "./tenant-finance.controller";
+import { AiVoiceController } from "./ai-voice.controller";
+import { ClaudeService } from "./claude.service";
+import { PhoneService } from "./phone.service";
+import { TenantAiController } from "./tenant-ai.controller";
+import { MessagesService } from "./messages.service";
+import { TenantMessagesController } from "./tenant-messages.controller";
+import { TenantWorkspaceController } from "./tenant-workspace.controller";
 import { PlatformTenantsController } from "./platform-tenants.controller";
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 5 }])],
-  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController, TenantSalesController, TenantPurchaseController, TenantInventoryController, TenantManufacturingController, TenantJobworkController, TenantHrController, TenantFinanceController],
-  providers: [Database, AuthService],
+  controllers: [AuthController, PlatformAuditController, PlatformTenantsController, PlatformConsoleController, PlatformUsersController, TenantAuthController, TenantSalesController, TenantPurchaseController, TenantInventoryController, TenantManufacturingController, TenantJobworkController, TenantHrController, TenantFinanceController, TenantWorkspaceController, TenantMessagesController, TenantAiController, AiVoiceController],
+  providers: [Database, AuthService, MessagesService, ClaudeService, PhoneService],
 })
 export class AppModule {}

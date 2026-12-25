@@ -30,6 +30,7 @@ import { freeQty, useInventory } from "@/lib/store/inventory";
 import { useApp, useRole } from "@/lib/store/app";
 import { itemName, operatorName, useMfg, wcName, woCosting, woRequired, type WorkOrder } from "@/lib/store/manufacturing";
 import { cn, daysBetween, formatDate, formatDateTime, formatINR, formatNum, TODAY } from "@/lib/utils";
+import { PrintJobCards } from "@/components/documents/print-document";
 
 const STEPS = [
   { key: "draft", label: "Draft" },
@@ -50,6 +51,7 @@ export default function WorkOrderPage() {
   const role = useRole();
   const lang = useApp((s) => s.lang);
   const [dlg, setDlg] = React.useState<null | "issue" | "report" | "close" | "cancel">(null);
+  const [printing, setPrinting] = React.useState(false);
   const [movesOpen, setMovesOpen] = React.useState(false);
 
   if (!wo) return <div className="p-10 text-center text-sm text-ink-3">Work order not found. <Link className="text-primary-700 underline" href="/manufacturing/work-orders">Back</Link></div>;
@@ -109,7 +111,7 @@ export default function WorkOrderPage() {
           <Button variant="ghost" size="icon" aria-label="More actions"><MoreHorizontal /></Button>
         </MenuTrigger>
         <MenuContent align="start">
-          <MenuItem icon={<Printer />} onSelect={() => toast.success("Job cards PDF generated", { description: `${jcs.length} job cards with QR codes` })}>Print job cards</MenuItem>
+          <MenuItem icon={<Printer />} disabled={!jcs.length} onSelect={() => setPrinting(true)}>Print job cards</MenuItem>
           <MenuItem icon={<QrCode />} onSelect={() => toast.success("Traveller label generated", { description: `${wo.number} · QR for shop-floor scanning` })}>Print traveller with QR</MenuItem>
           <MenuItem icon={<ArrowLeftRight />} onSelect={() => setMovesOpen(true)}>Stock moves</MenuItem>
           <MenuSeparator />
@@ -119,7 +121,8 @@ export default function WorkOrderPage() {
     </>
   );
 
-  return (
+  return (<>
+    {printing && <PrintJobCards wo={wo} cards={jcs} workCentre={(id) => wcName(id, wcs)} onClose={() => setPrinting(false)} />}
     <FormPage
       crumbs={[{ label: "Manufacturing", href: "/manufacturing/work-orders" }, { label: "Work orders", href: "/manufacturing/work-orders" }, { label: wo.number }]}
       actions={actions}
@@ -431,7 +434,7 @@ export default function WorkOrderPage() {
         )}
       </SidePanel>
     </FormPage>
-  );
+  </>);
 }
 
 function MiniStat({ label, value }: { label: string; value: string }) {

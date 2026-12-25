@@ -6,7 +6,7 @@ import type { Column } from "@/components/erp/data-table";
 import { type ListFilter, ListPage } from "@/components/erp/list-page";
 import { CALL_STATUS, CallStatusBadge, OUTCOME_TONE, SENTIMENT } from "@/components/ai/call-ui";
 import { Badge } from "@/components/ui/badge";
-import { type AiCall, AI_NOW, type CallOutcome, type CallStatus, fmtDuration, LANG_LABEL, OUTCOME_LABEL, type Sentiment, useAi } from "@/lib/store/ai";
+import { type AiCall, aiNow, type CallOutcome, type CallStatus, fmtDuration, LANG_LABEL, OUTCOME_LABEL, type Sentiment, useAi } from "@/lib/store/ai";
 import { cn, formatDateTime } from "@/lib/utils";
 
 export default function AiCallsPage() {
@@ -14,7 +14,7 @@ export default function AiCallsPage() {
   const agents = useAi((s) => s.agents);
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
-  const today = calls.filter((c) => c.startedAt.slice(0, 10) === AI_NOW.slice(0, 10));
+  const today = calls.filter((c) => c.startedAt.slice(0, 10) === aiNow().slice(0, 10));
   const answered = today.filter((c) => ["completed", "transferred", "live"].includes(c.status));
   const timed = today.filter((c) => c.durationSec > 0);
   const avg = timed.length ? Math.round(timed.reduce((a, c) => a + c.durationSec, 0) / timed.length) : 0;

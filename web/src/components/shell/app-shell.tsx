@@ -21,7 +21,9 @@ import { useFinance } from "@/lib/store/finance";
 import { moduleForPath } from "@/lib/nav";
 import { usePlatform } from "@/lib/store/platform";
 import { Button } from "@/components/ui/button";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime, syncClock } from "@/lib/utils";
+import { loadWorkspace, resetWorkspace, useWorkspace } from "@/lib/store/workspace";
+import { useAi } from "@/lib/store/ai";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const collapsed = useApp((s) => s.sidebarCollapsed);
@@ -38,10 +40,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const tenantId = useApp((s) => s.session?.tenant.id);
   const salesOn = features === null || features.includes("core.erp");
   const jobworkOn = features === null || features.includes("jobwork");
-  const hrOn = features === null || features.includes("hr.people");
+  const hrOn = role.modules.includes("hr") && (features === null || features.includes("hr.people"));
+  const aiOn = role.modules.includes("ai") && !!features?.includes("ai.import");
   const setSession = useApp((s) => s.setSession);
   const signOut = useApp((s) => s.signOut);
   const owner = moduleForPath(pathname);
+  const aiLoaded = useAi((s) => s.mode === "api");
+  const settingsLoaded = useWorkspace((s) => s.mode === "api");
+  // Settings forms copy their values when they open, so they wait for the company's own.
+  const waitForSettings = !!tenantId && ((pathname.startsWith("/settings") && !settingsLoaded) || (pathname.startsWith("/ai") && !aiLoaded));
   const allowed = (!owner || (role.modules.includes(owner.key) && moduleEnabled(owner.key, features))) && pageEnabled(pathname, features);
 
   // A tenant user works on their own company's records; demo sign-ins get the sample data.
@@ -49,6 +56,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const tenant = useApp.getState().session?.tenant ?? null;
     applyTenantCompany(tenant);
     if (!tenantId) {
+      resetWorkspace();
+      if (useAi.getState().mode === "api") useAi.getState().resetToDemo();
       if (useSales.getState().mode === "api") useSales.getState().resetToDemo();
       if (usePurchase.getState().mode === "api") resetPurchaseDemo();
       if (useFinance.getState().mode === "api") useFinance.getState().resetToDemo();
@@ -59,6 +68,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!salesOn) {
+      void loadWorkspace().catch(() => undefined);
       if (useMfg.getState().mode === "api") useMfg.getState().resetToDemo();
       if (useJobwork.getState().mode === "api") useJobwork.getState().resetToDemo();
       if (useHr.getState().mode === "api") useHr.getState().resetToDemo();
@@ -68,18 +78,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!hrOn && useHr.getState().mode === "api") useHr.getState().resetToDemo();
     // Sales and purchase both need the "Sales, purchase & inventory" module.
     const load = () => {
+      void loadWorkspace().catch(() => undefined);
       // Finance documents show customer, vendor and item names, so they load once those are in.
       void Promise.allSettled([useSales.getState().loadTenant(), loadPurchaseModule(), useInventory.getState().loadTenant()])
         .then(() => useFinance.getState().loadTenant())
         .catch(() => undefined);
       void useMfg.getState().loadTenant().catch(() => undefined);
       if (jobworkOn) void useJobwork.getState().loadTenant().catch(() => undefined);
+      if (aiOn) void useAi.getState().loadTenant().catch(() => undefined);
       if (hrOn) void useHr.getState().loadTenant().catch(() => undefined);
     };
     load();
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
-  }, [tenantId, salesOn, jobworkOn, hrOn]);
+  }, [tenantId, salesOn, jobworkOn, hrOn, aiOn]);
+
+  // Roll "today" over at midnight when a tab stays open.
+  React.useEffect(() => {
+    if (!hasSession) return;
+    const timer = setInterval(() => syncClock(true), 60_000);
+    return () => clearInterval(timer);
+  }, [hasSession]);
 
   // Stock reserved for open sales orders follows those orders.
   React.useEffect(() => {
@@ -153,7 +172,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {hydrated && <SupportSessionBanner />}
         <Header onOpenLauncher={() => setLauncher(true)} onOpenSearch={() => setSearch(true)} onOpenMobileNav={() => setMobileNav(true)} />
         <main id="main" className="flex flex-1 flex-col">
-          {allowed ? children : <NoAccess module={owner?.label ?? "this page"} roleLabel={role.label} />}
+          {allowed ? (waitForSettings ? <p className="p-10 text-center text-sm text-ink-3">Loading…</p> : children) : <NoAccess module={owner?.label ?? "this page"} roleLabel={role.label} />}
         </main>
       </div>
       <AppLauncher open={launcher} onOpenChange={setLauncher} />

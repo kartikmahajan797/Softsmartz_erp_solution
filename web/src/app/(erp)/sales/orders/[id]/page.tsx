@@ -39,6 +39,8 @@ import { fgStore, freeQty, useInventory } from "@/lib/store/inventory";
 import { useApp, useRole } from "@/lib/store/app";
 import { type SOLine, type SalesOrder, lineTaxable, soTotals, useCustomers, useSales } from "@/lib/store/sales";
 import { amountInWords, cn, formatDate, formatINR, formatLakh, formatNum, TODAY } from "@/lib/utils";
+import { mayApprove, reasonFor, triggeredRules } from "@/lib/approvals";
+import { useSettings } from "@/lib/store/settings";
 
 const STEPS = [
   { key: "draft", label: "Draft" },
@@ -67,6 +69,7 @@ export default function SalesOrderPage() {
   const lang = useApp((s) => s.lang);
   const so = useSales((s) => s.orders.find((o) => o.id === id));
   const customers = useCustomers();
+  const rules = useSettings((s) => s.rules);
   // A tenant's orders arrive from the server after the page first renders.
   const hasSession = useApp((s) => !!s.session);
   const salesMode = useSales((s) => s.mode);
@@ -103,6 +106,9 @@ export default function SalesOrderPage() {
   const creditUsed = customer?.creditLimit ? customer.outstanding + uninvoiced : 0;
   const overCredit = !!customer?.creditLimit && creditUsed > customer.creditLimit;
 
+  const triggered = triggeredRules(rules, "Sales order", { amount: totals?.taxable ?? 0, discountPct: Math.max(0, ...draft.lines.map((l) => l.discountPct)), overCredit });
+  const approval = { needed: triggered.length > 0, reason: triggered.map(reasonFor).join(" · ") };
+
   const validate = () => {
     const e: Record<string, string> = {};
     if (!draft.customerId) e.customer = "Select a customer";
@@ -137,9 +143,9 @@ export default function SalesOrderPage() {
   const confirm = () => {
     const saved = save();
     if (!saved) return;
-    if (overCredit) {
-      setStatus(saved.id, "pending_approval", role.user, `Sent for approval: credit limit ${formatLakh(customer!.creditLimit!)} exceeded (${formatLakh(creditUsed)} with this order)`, "system");
-      toast.warning("Sent for approval", { description: "Customer credit limit exceeded (FR-SP-01, FR-PL-04)" });
+    if (approval.needed) {
+      setStatus(saved.id, "pending_approval", role.user, `Sent for approval: ${approval.reason}`, "system");
+      toast.warning("Sent for approval", { description: approval.reason });
     } else {
       setStatus(saved.id, "confirmed", role.user, "Confirmed · credit check passed");
       toast.success("Sales order confirmed");
@@ -169,9 +175,9 @@ export default function SalesOrderPage() {
         </>
       )}
       {so!.status === "pending_approval" &&
-        (role.approves ? (
+        (mayApprove(role.key, triggered) ? (
           <>
-            <Button variant="primary" onClick={() => { setStatus(so!.id, "confirmed", role.user, "Approved credit override", "approved"); toast.success("Approved and confirmed"); }}>
+            <Button variant="primary" onClick={() => { setStatus(so!.id, "confirmed", role.user, "Approved", "approved"); toast.success("Approved and confirmed"); }}>
               Approve
             </Button>
             <Button variant="danger" onClick={() => { setStatus(so!.id, "draft", role.user, "Approval rejected — returned to draft", "status"); toast("Returned to draft"); }}>
@@ -179,7 +185,7 @@ export default function SalesOrderPage() {
             </Button>
           </>
         ) : (
-          <span className="text-sm text-ink-3">Waiting for Owner approval</span>
+          <span className="text-sm text-ink-3">Waiting for approval</span>
         ))}
       {["confirmed", "partially_delivered"].includes(so!.status) && (
         <>
@@ -235,7 +241,7 @@ export default function SalesOrderPage() {
       banner={
         !isNew && so!.status === "pending_approval" ? (
           <Banner tone="warning" icon={<AlertTriangle />}>
-            Waiting for approval: credit limit of {customer && formatLakh(customer.creditLimit ?? 0)} exceeded. Outstanding {customer && formatLakh(customer.outstanding)} + this order {totals && formatLakh(totals.total)}.
+            Waiting for approval: {approval.reason || "sent before the approval rules changed"}.
           </Banner>
         ) : editable && overCredit ? (
           <Banner tone="warning" icon={<AlertTriangle />}>

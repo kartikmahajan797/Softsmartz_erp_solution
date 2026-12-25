@@ -19,7 +19,9 @@ import { invTotals, useFinance } from "@/lib/store/finance";
 import { stockByItem, useInventory } from "@/lib/store/inventory";
 import { useMfg } from "@/lib/store/manufacturing";
 import { billTotals, usePurchase } from "@/lib/store/purchase";
-import { cn, formatDate, formatINR, formatLakh, formatNum, TODAY } from "@/lib/utils";
+import { localDate } from "@/lib/platform-clock";
+import { cn, formatDate, formatINR, formatLakh, formatNum, TODAY, fiscalYear } from "@/lib/utils";
+import { downloadXlsx } from "@/lib/xlsx";
 
 /* ---------------- Report definitions ---------------- */
 
@@ -144,12 +146,23 @@ const DEFS: Record<string, ReportDef> = {
   },
 };
 
-const PERIODS = [
-  { key: "this_month", label: "This month (Oct 2026)", from: "2026-10-01", to: TODAY },
-  { key: "last_month", label: "Last month (Sep 2026)", from: "2026-09-01", to: "2026-09-30" },
-  { key: "quarter", label: "Q2 FY 2026-27 (Jul-Sep)", from: "2026-07-01", to: "2026-09-30" },
-  { key: "fy", label: "FY 2026-27 to date", from: "2026-04-01", to: TODAY },
-];
+/** Report periods relative to today; the financial year starts in April. */
+function reportPeriods() {
+  const [y, m] = TODAY.split("-").map(Number);
+  const first = (year: number, month: number) => localDate(new Date(year, month - 1, 1));
+  const last = (year: number, month: number) => localDate(new Date(year, month, 0));
+  const name = (year: number, month: number, withYear = true) =>
+    new Date(year, month - 1, 1).toLocaleString("en-US", { month: "short", ...(withYear ? { year: "numeric" } : {}) });
+  const quarterStart = m - ((m - 1) % 3) - 3; // previous quarter; -2 means October of last year
+  const quarterFrom = first(y, quarterStart);
+  const quarterNo = ((Math.floor((Number(quarterFrom.slice(5, 7)) - 1) / 3) + 3) % 4) + 1;
+  return [
+    { key: "this_month", label: `This month (${name(y, m)})`, from: first(y, m), to: TODAY },
+    { key: "last_month", label: `Last month (${name(y, m - 1)})`, from: first(y, m - 1), to: last(y, m - 1) },
+    { key: "quarter", label: `Q${quarterNo} ${fiscalYear(quarterFrom)} (${name(y, quarterStart, false)}-${name(y, quarterStart + 2, false)})`, from: quarterFrom, to: last(y, quarterStart + 2) },
+    { key: "fy", label: `${fiscalYear(TODAY)} to date`, from: `${m >= 4 ? y : y - 1}-04-01`, to: TODAY },
+  ];
+}
 
 /* ---------------- Data ---------------- */
 
@@ -315,7 +328,8 @@ export default function ReportViewerPage() {
   const [warehouse, setWarehouse] = React.useState("");
   const [wc, setWc] = React.useState("");
   const [q, setQ] = React.useState("");
-  const per = PERIODS.find((p) => p.key === period)!;
+  const periods = reportPeriods();
+  const per = periods.find((p) => p.key === period)!;
   const rows = useReportRows(slug, { from: per.from, to: per.to, party, warehouse, wc });
 
   const filtered = React.useMemo(() => {
@@ -371,13 +385,9 @@ export default function ReportViewerPage() {
     : [];
   const currencyChart = def.cols.find((c) => c.key === def.chart?.value)?.kind === "inr";
 
-  const exportCsv = () => {
-    const csv = [def.cols.map((c) => c.header).join(","), ...filtered.map((r) => def.cols.map((c) => JSON.stringify(r[c.key] ?? "")).join(","))].join("\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = `${slug}-${period}.csv`;
-    a.click();
-    toast.success(`${def.title} exported`, { description: `${filtered.length} rows · opens in Excel` });
+  const exportExcel = () => {
+    downloadXlsx(`${slug}-${period}.xlsx`, [def.cols.map((c) => c.header), ...filtered.map((r) => def.cols.map((c) => r[c.key] as string | number))], def.title);
+    toast.success(`${def.title} exported`, { description: `${filtered.length} rows` });
   };
 
   const partyOptions = parties.filter((p) => (def.partyType ? p.type.includes(def.partyType) : true));
@@ -402,14 +412,14 @@ export default function ReportViewerPage() {
             </Tip>
             <Button onClick={() => window.print()}><Printer /> Print</Button>
             <Button onClick={() => toast.success(`${def.title}.pdf generated`, { description: "Rendered by the PDF worker with your letterhead" })}><FileText /> PDF</Button>
-            <Button variant="primary" onClick={exportCsv}><FileSpreadsheet /> Excel</Button>
+            <Button variant="primary" onClick={exportExcel}><FileSpreadsheet /> Excel</Button>
           </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {def.filters.includes("period") && (
             <Select aria-label="Period" value={period} onChange={(e) => setPeriod(e.target.value)} className="w-56">
-              {PERIODS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+              {periods.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
             </Select>
           )}
           {def.filters.includes("party") && (

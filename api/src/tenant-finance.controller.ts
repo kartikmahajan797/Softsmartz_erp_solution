@@ -1,5 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, NotFoundException, Param, Post, Req } from "@nestjs/common";
 import type { PoolClient } from "pg";
+import { loadRules, matchingRules, requireApprover } from "./tenant-approvals";
+import { diff, writeAudit } from "./tenant-audit";
 import { Database } from "./database";
 import type { RequestWithCookies } from "./platform-guard";
 import { requireFeature, requireTenantUser, type TenantUserIdentity } from "./tenant-guard";
@@ -15,8 +17,6 @@ import { checkWrite, fy, isDate, isNonNeg, isNum, isReq, isStr, issueNumber, lis
 const DRAFT_ROLES = ["owner", "manager", "accountant", "sales"];
 const FINANCE_ROLES = ["owner", "accountant"];
 const MONEY_READ_ROLES = ["owner", "manager", "accountant"];
-/** Vendor payments above this wait for the owner (approval rule r5 in web/src/lib/store/settings.ts). */
-const PAYMENT_APPROVAL_LIMIT = 100_000;
 const MODES = ["NEFT", "RTGS", "UPI", "Cheque", "Cash"];
 const CREDIT_REASONS = ["Sales return", "Rate difference", "Short supply"];
 const DEBIT_REASONS = ["Price escalation"];
@@ -24,7 +24,7 @@ const DEBIT_REASONS = ["Price escalation"];
 const EPS = 0.5;
 
 type Json = Record<string, any>;
-type Kind = "invoice" | "receipt" | "payment" | "credit_note" | "debit_note";
+type Kind = "invoice" | "receipt" | "payment" | "credit_note" | "debit_note" | "eway" | "tally_run";
 const T = TABLES.finance;
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const inr = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -51,10 +51,20 @@ async function insert(client: PoolClient, user: TenantUserIdentity, kind: Kind, 
   await client.query(`INSERT INTO ${T} (tenant_id, kind, id, number, payload, created_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6)`, [
     user.tenantId, kind, record.id, number, JSON.stringify(payload), user.userId,
   ]);
+  await writeAudit(client, user, { module: "Finance", action: "create", doc: number, summary: `${kindLabel(kind)} ${number} created` });
   return payload as Json;
 }
 
+const kindLabel = (kind: Kind) => kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
 async function update(client: PoolClient, user: TenantUserIdentity, kind: Kind, payload: Json) {
+  const before = await find(client, T, user.tenantId, kind, "id", payload.id);
+  const changes = diff(before, payload);
+  const posted = changes.some((c) => c.field === "status" && c.after === "posted");
+  await writeAudit(client, user, {
+    module: "Finance", action: !posted ? "update" : before?.status === "pending_approval" ? "approve" : "post", doc: payload.number, changes,
+    summary: `${kindLabel(kind)} ${payload.number} ${!posted ? "changed" : before?.status === "pending_approval" ? "approved" : "posted"}`,
+  });
   await client.query(`UPDATE ${T} SET payload = $4::jsonb, updated_at = now() WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [user.tenantId, kind, payload.id, JSON.stringify(payload)]);
   return payload;
 }
@@ -91,6 +101,8 @@ export class TenantFinanceController {
       invoices: DRAFT_ROLES.includes(user.role) ? of("invoice") : [],
       payments: money ? [...of("receipt"), ...of("payment")].sort(newest) : [],
       notes: money ? [...of("credit_note"), ...of("debit_note")].sort(newest) : [],
+      eway: DRAFT_ROLES.includes(user.role) ? of("eway") : [],
+      tally: money ? of("tally_run") : [],
     };
   }
 
@@ -143,11 +155,11 @@ export class TenantFinanceController {
       // e-Invoicing covers B2B supplies by companies above ₹5 Cr turnover.
       const needsIrn = !!customer?.gstin && tenant.rows[0]?.band !== "Up to ₹5 Cr";
       const timeline = [...inv.timeline, event("Posted", `By ${user.name}`, "info")];
-      if (needsIrn) timeline.push(event("IRN not generated", "No GST provider (GSP) is connected", "danger"));
+      if (needsIrn) timeline.push(event("IRN not generated", "Upload the e-invoice JSON on the GST portal, then record the IRN here", "warning"));
       return update(client, user, "invoice", {
         ...inv, status: "posted", timeline,
         irnStatus: needsIrn ? "irn_failed" : "not_applicable",
-        ...(needsIrn ? { lastError: "no GST provider (GSP) is connected yet" } : {}),
+        ...(needsIrn ? { lastError: "IRN is not recorded yet" } : {}),
       });
     });
   }
@@ -209,9 +221,10 @@ export class TenantFinanceController {
         const due = Math.max(0, r2(Math.round(total) - paid.rows[0].n));
         if (a.amount - due > EPS) bad(`Amount exceeds the ${inr(due)} due on ${a.doc}`);
       }
+      const waits = matchingRules(await loadRules(client, user.tenantId), ["Vendor payment"], { amount: fields.amount }).length > 0;
       return insert(client, user, "payment", `PAY/${fy(fields.date)}/`, {
         id: r.id, kind: "payment", ...fields, reference: fields.reference.trim() || "—", allocations,
-        status: fields.amount > PAYMENT_APPROVAL_LIMIT ? "pending_approval" : "posted",
+        status: waits ? "pending_approval" : "posted",
       });
     });
   }
@@ -219,10 +232,15 @@ export class TenantFinanceController {
   @Post("payments/:id/approve")
   @HttpCode(200)
   async approve(@Req() request: RequestWithCookies, @Param("id") id: string) {
-    return this.write(request, ["owner"], { id }, async (client, user) => {
+    return this.write(request, MONEY_READ_ROLES, { id }, async (client, user) => {
       const payment = await find(client, T, user.tenantId, "payment", "id", id);
       if (!payment) throw new NotFoundException("Payment not found");
       if (payment.status !== "pending_approval") throw new ConflictException("This payment is not waiting for approval");
+      const raised = await client.query(`SELECT created_by FROM ${T} WHERE tenant_id = $1 AND kind = 'payment' AND id = $2`, [user.tenantId, id]);
+      const rules = matchingRules(await loadRules(client, user.tenantId), ["Vendor payment"], { amount: payment.amount });
+      // The rule may have changed since the payment was raised; it still needs the owner then.
+      if (!rules.length && user.role !== "owner") throw new ForbiddenException("Only the owner can approve this payment");
+      await requireApprover(client, user, rules, raised.rows[0]?.created_by ?? null);
       return update(client, user, "payment", { ...payment, status: "posted", approvedBy: user.name, approvedAt: nowIst() });
     });
   }
@@ -255,6 +273,85 @@ export class TenantFinanceController {
         timeline: [...inv.timeline, event(r.type === "credit" ? "Credit note" : "Debit note", `${note.number} · ${inr(value)} · ${r.reason}`, "info")],
       });
       return { note, invoice };
+    });
+  }
+
+  /** Record the IRN the government portal issued for an uploaded invoice. IRNs are never made up here. */
+  @Post("invoices/:id/irn")
+  @HttpCode(200)
+  async recordIrn(@Req() request: RequestWithCookies, @Param("id") id: string, @Body() raw: { record?: Json }) {
+    const body: Json = raw?.record ?? {};
+    return this.write(request, FINANCE_ROLES, { id }, async (client, user) => {
+      requireFeature(user, "gst.einvoice");
+      const inv = (await find(client, T, user.tenantId, "invoice", "id", id)) ?? bad("Invoice not found");
+      if (inv.status !== "posted" || !["irn_failed", "irn_pending"].includes(inv.irnStatus)) throw new ConflictException("This invoice is not waiting for an IRN");
+      const irn = String(body?.irn ?? "").trim().toLowerCase();
+      const ackNo = String(body?.ackNo ?? "").trim();
+      if (!/^[0-9a-f]{64}$/.test(irn)) bad("The IRN must be the 64-character code from the portal");
+      if (!/^\d{10,20}$/.test(ackNo)) bad("Enter the acknowledgement number from the portal");
+      if (!isDate(String(body?.ackDate ?? "").slice(0, 10)) || String(body.ackDate).slice(0, 10) < inv.date || String(body.ackDate).slice(0, 10) > nowIst().slice(0, 10)) bad("The acknowledgement date must be between the invoice date and today");
+      if (body.qr !== undefined && !isStr(body.qr, 4000)) bad("Invalid signed QR text");
+      const used = await client.query(`SELECT number FROM ${T} WHERE tenant_id = $1 AND kind = 'invoice' AND id <> $2 AND payload->>'irn' = $3`, [user.tenantId, id, irn]);
+      if (used.rowCount) throw new ConflictException(`This IRN is already on ${used.rows[0].number}`);
+      return update(client, user, "invoice", { ...inv, irnStatus: "irn_generated", irn, ackNo, ackDate: `${String(body.ackDate).slice(0, 10)}T${/T(\d{2}:\d{2})/.exec(body.ackDate)?.[1] ?? "00:00"}:00`, lastError: undefined, ...(body.qr ? { signedQr: body.qr } : {}),
+        timeline: [...inv.timeline, event("IRN recorded", `Ack ${ackNo} · ${user.name}`, "success")] });
+    });
+  }
+
+  /** Record an e-way bill made on the government portal for an invoice. */
+  @Post("eway")
+  @HttpCode(200)
+  async recordEway(@Req() request: RequestWithCookies, @Body() body: { record?: unknown }) {
+    return this.write(request, DRAFT_ROLES, body?.record, async (client, user, r) => {
+      requireFeature(user, "gst.einvoice");
+      const existing = await find(client, T, user.tenantId, "eway", "id", r.id);
+      if (existing) return { eway: existing, invoice: await find(client, T, user.tenantId, "invoice", "number", existing.docNumber) };
+      const inv = (await find(client, T, user.tenantId, "invoice", "id", r.invoiceId)) ?? bad("Invoice not found");
+      if (inv.status !== "posted") bad("Post the invoice first");
+      if (inv.ewayBill) throw new ConflictException(`e-Way bill ${inv.ewayBill} is already on this invoice`);
+      const number = String(r.number ?? "").replace(/\s/g, "");
+      if (!/^\d{12}$/.test(number)) bad("The e-way bill number has 12 digits");
+      if (!isDate(r.date) || !isDate(r.validTill) || r.validTill < r.date || r.date < inv.date) bad("Check the e-way bill dates");
+      if (!isReq(r.vehicle, 20) || !isNonNeg(r.distanceKm) || r.distanceKm > 4000) bad("Vehicle number and distance are required");
+      const taken = await client.query(`SELECT 1 FROM ${T} WHERE tenant_id = $1 AND kind = 'eway' AND number = $2`, [user.tenantId, number]);
+      if (taken.rowCount) throw new ConflictException("This e-way bill number is already recorded");
+      const eway = { id: r.id, number, docNumber: inv.number, docType: "Invoice", partyId: inv.customerId, date: r.date, validTill: r.validTill, vehicle: r.vehicle.trim().toUpperCase(), distanceKm: r.distanceKm, value: invoiceTotal(inv), status: "generated" };
+      await client.query(`INSERT INTO ${T} (tenant_id, kind, id, number, payload, created_by) VALUES ($1, 'eway', $2, $3, $4::jsonb, $5)`, [user.tenantId, r.id, number, JSON.stringify(eway), user.userId]);
+      const invoice = await update(client, user, "invoice", { ...inv, ewayBill: number, vehicle: eway.vehicle, timeline: [...inv.timeline, event("e-Way bill recorded", `${number} · valid till ${r.validTill}`, "success")] });
+      return { eway, invoice };
+    });
+  }
+
+  /** A vehicle change or cancellation already made on the portal. */
+  @Post("eway/:id/:action")
+  @HttpCode(200)
+  async changeEway(@Req() request: RequestWithCookies, @Param("id") id: string, @Param("action") action: string, @Body() raw: { record?: Json }) {
+    const body: Json = raw?.record ?? {};
+    return this.write(request, DRAFT_ROLES, { id }, async (client, user) => {
+      requireFeature(user, "gst.einvoice");
+      const e = (await find(client, T, user.tenantId, "eway", "id", id)) ?? bad("e-Way bill not found");
+      if (e.status !== "generated") throw new ConflictException("This e-way bill is already cancelled");
+      if (action === "vehicle") {
+        if (!isReq(body?.vehicle, 20)) bad("Enter the vehicle number");
+        return { eway: await update(client, user, "eway", { ...e, vehicle: body.vehicle.trim().toUpperCase() }), invoice: null };
+      }
+      if (action !== "cancel") throw new NotFoundException();
+      const eway = await update(client, user, "eway", { ...e, status: "cancelled" });
+      const inv = await find(client, T, user.tenantId, "invoice", "number", e.docNumber);
+      return { eway, invoice: inv ? await update(client, user, "invoice", { ...inv, ewayBill: undefined, timeline: [...inv.timeline, event("e-Way bill cancelled", e.number, "warning")] }) : null };
+    });
+  }
+
+  /** Remember that a period was exported to Tally. */
+  @Post("tally-runs")
+  @HttpCode(200)
+  async tallyRun(@Req() request: RequestWithCookies, @Body() body: { record?: unknown }) {
+    return this.write(request, FINANCE_ROLES, body?.record, async (client, user, r) => {
+      requireFeature(user, "tally.export");
+      const existing = await find(client, T, user.tenantId, "tally_run", "id", r.id);
+      if (existing) return existing;
+      if (!isReq(r.period, 80) || !isReq(r.file, 200) || !isNonNeg(r.vouchers) || !isNonNeg(r.masters)) bad("Invalid Tally export");
+      return insert(client, user, "tally_run", "TLY-", { id: r.id, at: nowIst(), period: r.period, mode: "commercial", vouchers: r.vouchers, masters: r.masters, user: user.name, status: "completed", file: r.file });
     });
   }
 
