@@ -14,6 +14,7 @@ import { cn, daysBetween, formatDate, formatINR, formatLakh, TODAY } from "@/lib
 export default function InvoicesPage() {
   const invoices = useFinance((s) => s.invoices);
   const retry = useFinance((s) => s.retryIrn);
+  const live = useFinance((s) => s.mode === "api");
   const failed = invoices.filter((i) => i.irnStatus === "irn_failed");
 
   const columns: Column<Invoice>[] = [
@@ -64,7 +65,7 @@ export default function InvoicesPage() {
       stats={[
         { label: "Receivable", value: formatLakh(invoices.filter((r) => r.status === "posted").reduce((a, r) => a + balanceDue(r), 0)), hint: `${invoices.filter((r) => r.status === "posted" && payStatus(r) !== "paid").length} unpaid invoices`, filter: "unpaid" },
         { label: "Overdue", value: formatLakh(invoices.filter(isOverdue).reduce((a, r) => a + balanceDue(r), 0)), hint: `${invoices.filter(isOverdue).length} invoices past due`, tone: "danger", filter: "overdue" },
-        { label: "IRN failed", value: invoices.filter((r) => r.irnStatus === "irn_failed").length, hint: "Auto-retry with backoff", tone: "danger", filter: "failed" },
+        { label: "IRN failed", value: invoices.filter((r) => r.irnStatus === "irn_failed").length, hint: live ? "GST provider not connected" : "Auto-retry with backoff", tone: "danger", filter: "failed" },
         { label: "IRN pending", value: invoices.filter((r) => r.irnStatus === "irn_pending").length, hint: "Queued at GSP", tone: "warning", filter: "pending" },
       ]}
       crumbs={[{ label: "Finance & GST", href: "/finance/invoices" }, { label: "Invoices" }]}
@@ -84,7 +85,7 @@ export default function InvoicesPage() {
               </Button>
             }
           >
-            {failed.length} invoice{failed.length > 1 ? "s" : ""} could not get an IRN ({failed.map((f) => f.number).join(", ")}). Auto-retry is on; do not dispatch without the signed QR.
+            {failed.length} invoice{failed.length > 1 ? "s" : ""} could not get an IRN ({failed.map((f) => f.number).join(", ")}). {live ? "No GST provider is connected yet;" : "Auto-retry is on;"} do not dispatch without the signed QR.
           </Banner>
         ) : null
       }

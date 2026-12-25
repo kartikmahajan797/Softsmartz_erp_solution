@@ -54,7 +54,9 @@ export default function InvoicePage() {
   const role = useRole();
   const inv = useFinance((s) => s.invoices.find((i) => i.id === id));
   const payments = useFinance((s) => s.payments);
+  const live = useFinance((s) => s.mode === "api");
   const { postInvoice, retryIrn, cancelIrn } = useFinance.getState();
+  const [posting, setPosting] = React.useState(false);
   const [receipt, setReceipt] = React.useState(false);
   const [eway, setEway] = React.useState(false);
   const [cancel, setCancel] = React.useState(false);
@@ -84,15 +86,23 @@ export default function InvoicePage() {
       {inv.status === "draft" && (
         <Button
           variant="primary"
-          onClick={() => {
-            postInvoice(inv.id);
-            toast.success(`${inv.number} posted`, { description: "Number locked · requesting IRN from GSP" });
+          disabled={posting}
+          onClick={async () => {
+            setPosting(true);
+            try {
+              const saved = await postInvoice(inv.id);
+              toast.success(`${inv.number} posted`, { description: saved.irnStatus === "irn_pending" ? "Number locked · requesting IRN from GSP" : "Number locked · added to receivables" });
+            } catch (error) {
+              toast.error(error instanceof Error ? error.message : "Could not post the invoice");
+            } finally {
+              setPosting(false);
+            }
           }}
         >
           Post invoice
         </Button>
       )}
-      {(inv.irnStatus === "irn_failed" || pending) && (
+      {!live && (inv.irnStatus === "irn_failed" || pending) && (
         <Button
           variant="primary"
           disabled={pending}
@@ -138,11 +148,11 @@ export default function InvoicePage() {
       banner={
         inv.irnStatus === "irn_failed" ? (
           <Banner tone="danger" icon={<AlertTriangle />}>
-            IRN request failed after {inv.attempts} attempts: {inv.lastError}. The invoice is in the retry queue — goods should not leave without the signed QR.
+            {live ? <>IRN not generated: {inv.lastError}.</> : <>IRN request failed after {inv.attempts} attempts: {inv.lastError}. The invoice is in the retry queue.</>} Goods should not leave without the signed QR.
           </Banner>
         ) : inv.status === "draft" ? (
           <Banner tone="info" icon={<Clock />}>
-            Draft — editable until posted. Posting locks the number from the FY series and requests an IRN (e-invoice applicable to this GSTIN).
+            Draft — editable until posted. Posting locks it and adds it to receivables{live ? "." : ", and requests an IRN (e-invoice applicable to this GSTIN)."}
           </Banner>
         ) : inv.status === "posted" ? (
           <Banner tone="success" icon={<CheckCircle2 />}>
@@ -156,6 +166,7 @@ export default function InvoicePage() {
             <Line k="Customer" v={<Link href="/sales/customers" className="text-primary-700 hover:underline">{party.name}</Link>} />
             <Line k="Total" v={<span className="tabular font-semibold">{formatINR(t.total)}</span>} />
             <Line k="Paid" v={<span className="tabular">{formatINR(inv.paid)}</span>} />
+            {!!inv.credited && <Line k="Credit / debit notes" v={<span className="tabular">{formatINR(-inv.credited)}</span>} />}
             <Line k="Balance due" v={<span className={cn("tabular font-semibold", due > 0 ? "text-danger" : "text-success")}>{formatINR(due)}</span>} />
             <Line k="Payment" v={inv.status === "posted" ? <StatusBadge status={pay} /> : "—"} />
             <Line k="e-Invoice" v={<StatusBadge status={inv.irnStatus} />} />

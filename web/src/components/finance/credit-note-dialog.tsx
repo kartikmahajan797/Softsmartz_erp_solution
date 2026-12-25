@@ -7,7 +7,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { itemById, partyById } from "@/lib/data/masters";
 import { type Note, invTotals, useFinance } from "@/lib/store/finance";
-import { formatINR } from "@/lib/utils";
+import { formatINR, TODAY } from "@/lib/utils";
 
 /** New credit / debit note against a posted invoice (FR-FI-02). */
 export function CreditNoteDialog({
@@ -29,6 +29,7 @@ export function CreditNoteDialog({
   const [rateDiff, setRateDiff] = React.useState(0);
   const [remarks, setRemarks] = React.useState("");
   const [err, setErr] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
 
   const [wasOpen, setWasOpen] = React.useState(false);
   if (open !== wasOpen) {
@@ -49,19 +50,28 @@ export function CreditNoteDialog({
   const item = line ? itemById(line.itemId) : undefined;
   const taxable =
     line && item ? (reason === "Sales return" || reason === "Short supply" ? qty * line.rate * (1 - line.discountPct / 100) : rateDiff * line.qty) : 0;
-  const gst = item ? (taxable * item.gstRate) / 100 : 0;
+  const gstRate = line?.gstRate ?? item?.gstRate ?? 0;
+  const gst = (taxable * gstRate) / 100;
 
-  const submit = () => {
+  const submit = async () => {
     if (!inv || !line) return setErr("Select a posted invoice");
     if (reason === "Sales return" || reason === "Short supply") {
       if (qty <= 0 || qty > line.qty) return setErr(`Quantity must be between 1 and ${line.qty}`);
     } else if (rateDiff <= 0 || rateDiff >= line.rate) return setErr(`Rate difference must be between ₹0 and ₹${line.rate}`);
     if (taxable + gst > invTotals(inv).total) return setErr("Note value cannot exceed the invoice value");
-    const n = addNote({ type, date: "2026-10-02", partyId: inv.customerId, invoiceNumber: inv.number, reason, taxable, gst });
-    toast.success(`${n.number} posted`, {
-      description: `${formatINR(taxable + gst)} against ${inv.number}${reason === "Sales return" ? " · goods received into QC Hold" : ""} · IRN requested`,
-    });
-    onOpenChange(false);
+    setErr("");
+    setSaving(true);
+    try {
+      const n = await addNote({ type, date: TODAY, partyId: inv.customerId, invoiceNumber: inv.number, reason, taxable, gst });
+      toast.success(`${n.number} posted`, {
+        description: `${formatINR(taxable + gst)} against ${inv.number}${reason === "Sales return" ? " · goods received into QC Hold" : ""}${n.irnStatus === "irn_pending" ? " · IRN requested" : ""}`,
+      });
+      onOpenChange(false);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Could not post the note");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -74,7 +84,7 @@ export function CreditNoteDialog({
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={submit}>Post note</Button>
+          <Button variant="primary" disabled={saving} onClick={() => void submit()}>Post note</Button>
         </>
       }
     >
@@ -123,7 +133,7 @@ export function CreditNoteDialog({
         <div className="mt-4 rounded-lg border border-line bg-surface-2 p-3 text-sm">
           <div className="flex justify-between"><span className="text-ink-3">Item</span><span>{item.name} · HSN {item.hsn}</span></div>
           <div className="flex justify-between"><span className="text-ink-3">Taxable</span><span className="tabular">{formatINR(taxable)}</span></div>
-          <div className="flex justify-between"><span className="text-ink-3">GST @{item.gstRate}% ({invTotals(inv).interstate ? "IGST" : "CGST+SGST"})</span><span className="tabular">{formatINR(gst)}</span></div>
+          <div className="flex justify-between"><span className="text-ink-3">GST @{gstRate}% ({invTotals(inv).interstate ? "IGST" : "CGST+SGST"})</span><span className="tabular">{formatINR(gst)}</span></div>
           <div className="mt-1 flex justify-between border-t border-line pt-1 font-semibold"><span>Note value</span><span className="tabular">{formatINR(taxable + gst)}</span></div>
         </div>
       )}

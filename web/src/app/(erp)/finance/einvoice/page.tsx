@@ -21,6 +21,7 @@ export default function EinvoicePage() {
   const router = useRouter();
   const invoices = useFinance((s) => s.invoices);
   const eway = useFinance((s) => s.eway);
+  const live = useFinance((s) => s.mode === "api");
   const { retryIrn, updateEwayVehicle, cancelEway } = useFinance.getState();
   const [tab, setTab] = React.useState("irn");
   const [irnFilter, setIrnFilter] = React.useState<"all" | "irn_failed" | "irn_pending" | "irn_generated">("all");
@@ -60,7 +61,7 @@ export default function EinvoicePage() {
       header: "",
       sortable: false,
       cell: (r) =>
-        r.irnStatus === "irn_failed" ? (
+        r.irnStatus === "irn_failed" && !live ? (
           <Button size="xs" variant="subtle" onClick={(e) => { e.stopPropagation(); retryIrn(r.id); toast(`Retrying ${r.number}`); }}>
             <RefreshCw className="!size-3" /> Retry
           </Button>
@@ -137,17 +138,19 @@ export default function EinvoicePage() {
           <Card
             title={<span className="flex items-center gap-2"><PlugZap className="size-4 text-primary-600" /> GSP connection</span>}
             action={
-              <Button size="xs" onClick={() => { setTesting(true); setTimeout(() => { setTesting(false); toast.success("GSP reachable", { description: "IRP sandbox + production · 412 ms" }); }, 1200); }}>
+              <Button size="xs" onClick={() => { if (live) return toast.error("No GST provider (GSP) is connected yet"); setTesting(true); setTimeout(() => { setTesting(false); toast.success("GSP reachable", { description: "IRP sandbox + production · 412 ms" }); }, 1200); }}>
                 {testing ? <Loader2 className="!size-3 animate-spin" /> : <Activity className="!size-3" />} Test
               </Button>
             }
             bodyClassName="space-y-1.5 py-3 text-sm"
           >
+            {live ? <p className="text-ink-2">Not connected. IRNs and e-way bills cannot be generated until a GST provider (GSP) account is set up.</p> : <>
             <div className="flex justify-between"><span className="text-ink-3">Provider</span><span>GSP (buy, not build)</span></div>
             <div className="flex justify-between"><span className="text-ink-3">GSTIN</span><span className="font-mono text-xs">27AAKCS4821M1Z5</span></div>
             <div className="flex justify-between"><span className="text-ink-3">IRP status</span><span className="flex items-center gap-1 text-warning"><span className="size-2 rounded-full bg-warning" /> Degraded (slow)</span></div>
             <div className="flex justify-between"><span className="text-ink-3">Auth token</span><span className="flex items-center gap-1 text-success"><CheckCircle2 className="size-3.5" /> Valid · 5 h 12 m</span></div>
             <div className="flex justify-between"><span className="text-ink-3">Retry policy</span><span>Backoff 1 · 5 · 10 min</span></div>
+            </>}
           </Card>
         </div>
 
@@ -169,7 +172,7 @@ export default function EinvoicePage() {
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={!irnRows.some((r) => r.irnStatus === "irn_failed")}
+                  disabled={live || !irnRows.some((r) => r.irnStatus === "irn_failed")}
                   onClick={() => {
                     const ids = (selected.length ? irnRows.filter((r) => selected.includes(r.id)) : irnRows).filter((r) => r.irnStatus === "irn_failed");
                     ids.forEach((r) => retryIrn(r.id));

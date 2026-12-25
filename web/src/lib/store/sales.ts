@@ -69,6 +69,8 @@ export interface DeliveryChallan {
   qty: number;
   value: number;
   invoiced: boolean;
+  /** What was sent, item by item (challans saved before this was recorded have none). */
+  lines?: { itemId: string; qty: number; rate: number; discountPct: number }[];
 }
 
 /* ---------- tax helpers (arch §14: place of supply decides CGST+SGST vs IGST) ---------- */
@@ -396,7 +398,8 @@ export const useSales = create<SalesState>()((set, get) => {
       const full = lines.every((l) => l.delivered >= l.qty);
       const qty = Object.values(qtyByLine).reduce((a, b) => a + b, 0);
       const value = so.lines.reduce((a, l) => a + (qtyByLine[l.id] ?? 0) * l.rate * (1 - l.discountPct / 100), 0);
-      const delivery: DeliveryChallan = { id: get().mode === "api" ? newId("dc") : `d${Date.now()}`, number, soNumber: so.number, customerId: so.customerId, date: TODAY, vehicle, status: "posted", qty, value, invoiced: false };
+      const delivery: DeliveryChallan = { id: get().mode === "api" ? newId("dc") : `d${Date.now()}`, number, soNumber: so.number, customerId: so.customerId, date: TODAY, vehicle, status: "posted", qty, value, invoiced: false,
+        lines: so.lines.filter((l) => (qtyByLine[l.id] ?? 0) > 0).map((l) => ({ itemId: l.itemId, qty: qtyByLine[l.id], rate: l.rate, discountPct: l.discountPct })) };
       set((s) => ({
         deliveries: [delivery, ...s.deliveries],
         orders: s.orders.map((o) =>

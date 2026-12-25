@@ -5,8 +5,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
-import { parties, partyById } from "@/lib/data/masters";
+import { partyById } from "@/lib/data/masters";
 import { balanceDue, type Invoice, type PayMode, invTotals, useFinance } from "@/lib/store/finance";
+import { useSales } from "@/lib/store/sales";
 import { cn, formatDate, formatINR, TODAY } from "@/lib/utils";
 
 const MODES: PayMode[] = ["NEFT", "RTGS", "UPI", "Cheque", "Cash"];
@@ -26,6 +27,8 @@ export function ReceiptDialog({
 }) {
   const invoices = useFinance((s) => s.invoices);
   const record = useFinance((s) => s.recordReceipt);
+  const customers = useSales((s) => s.customers);
+  const [saving, setSaving] = React.useState(false);
   const [customerId, setCustomerId] = React.useState(fixedCustomer ?? "");
   const [amount, setAmount] = React.useState(0);
   const [mode, setMode] = React.useState<PayMode>("NEFT");
@@ -73,26 +76,34 @@ export function ReceiptDialog({
   const allocated = Object.values(alloc).reduce((x, y) => x + (y || 0), 0);
   const unallocated = amount - allocated;
 
-  const submit = () => {
+  const submit = async () => {
     if (!customerId) return setErr("Select a customer");
     if (amount <= 0) return setErr("Enter an amount greater than zero");
     if (allocated - amount > 0.5) return setErr(`Allocated ${formatINR(allocated)} exceeds the receipt amount ${formatINR(amount)}`);
     const over = openInv.find((i) => (alloc[i.number] ?? 0) - balanceDue(i) > 0.5);
     if (over) return setErr(`Allocation on ${over.number} exceeds its balance ${formatINR(balanceDue(over))}`);
     if (mode !== "Cash" && !reference.trim()) return setErr("Enter the UTR / UPI / cheque reference");
-    const pay = record({
-      date,
-      partyId: customerId,
-      amount,
-      mode,
-      bank,
-      reference: reference.trim() || "Cash",
-      allocations: Object.entries(alloc).filter(([, v]) => v > 0).map(([doc, v]) => ({ doc, amount: v })),
-    });
-    toast.success(`Receipt ${pay.number} posted`, {
-      description: `${formatINR(amount)} from ${partyById(customerId).name}${unallocated > 0.5 ? ` · ${formatINR(unallocated)} kept as advance` : ""}`,
-    });
-    onOpenChange(false);
+    setErr("");
+    setSaving(true);
+    try {
+      const pay = await record({
+        date,
+        partyId: customerId,
+        amount,
+        mode,
+        bank,
+        reference: reference.trim() || "Cash",
+        allocations: Object.entries(alloc).filter(([, v]) => v > 0).map(([doc, v]) => ({ doc, amount: v })),
+      });
+      toast.success(`Receipt ${pay.number} posted`, {
+        description: `${formatINR(amount)} from ${partyById(customerId).name}${unallocated > 0.5 ? ` · ${formatINR(unallocated)} kept as advance` : ""}`,
+      });
+      onOpenChange(false);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Could not post the receipt");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -105,7 +116,7 @@ export function ReceiptDialog({
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" onClick={submit}>Post receipt</Button>
+          <Button variant="primary" disabled={saving} onClick={() => void submit()}>Post receipt</Button>
         </>
       }
     >
@@ -113,7 +124,7 @@ export function ReceiptDialog({
         <Field label="Customer" required layout="vertical" htmlFor="rc-cust">
           <Select id="rc-cust" value={customerId} disabled={!!fixedCustomer} onChange={(e) => { setCustomerId(e.target.value); setAlloc({}); }}>
             <option value="">Select customer…</option>
-            {parties.filter((p) => p.type.includes("customer")).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {customers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </Select>
         </Field>
         <Field label="Amount (₹)" required layout="vertical" htmlFor="rc-amt">

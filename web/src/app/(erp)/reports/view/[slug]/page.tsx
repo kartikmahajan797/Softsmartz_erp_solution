@@ -259,11 +259,13 @@ function useReportRows(slug: string, f: { from: string; to: string; party: strin
           i.lines.forEach((l) => {
             const it = itemById(l.itemId);
             const taxable = l.qty * l.rate * (1 - l.discountPct / 100);
-            const k = `${it.hsn}-${it.gstRate}`;
-            const cur = m.get(k) ?? { id: k, hsn: it.hsn, rate: `${it.gstRate}%`, qty: 0, taxable: 0, tax: 0 };
+            const hsn = l.hsn ?? it.hsn;
+            const gstRate = l.gstRate ?? it.gstRate;
+            const k = `${hsn}-${gstRate}`;
+            const cur = m.get(k) ?? { id: k, hsn, rate: `${gstRate}%`, qty: 0, taxable: 0, tax: 0 };
             cur.qty = Number(cur.qty) + l.qty;
             cur.taxable = Number(cur.taxable) + taxable;
-            cur.tax = Number(cur.tax) + (taxable * it.gstRate) / 100;
+            cur.tax = Number(cur.tax) + (taxable * gstRate) / 100;
             m.set(k, cur);
           }),
         );

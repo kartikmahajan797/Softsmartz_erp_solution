@@ -10,16 +10,28 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog, Sheet as SidePanel } from "@/components/ui/overlay";
-import { parties, partyById } from "@/lib/data/masters";
+import { partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { type PayMode, type Payment, useFinance } from "@/lib/store/finance";
+import { useVendors } from "@/lib/store/purchase";
 import { useSettings } from "@/lib/store/settings";
 import { cn, formatDate, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
 export default function PaymentsPage() {
   const role = useRole();
   const payments = useFinance((s) => s.payments);
-  const approve = useFinance((s) => s.approvePayment);
+  const approvePayment = useFinance((s) => s.approvePayment);
+  const live = useFinance((s) => s.mode === "api");
+  const canApprove = live ? role.key === "owner" : role.approves;
+  const approve = async (p: Payment) => {
+    try {
+      await approvePayment(p.id);
+      toast.success(`${p.number} approved`, { description: "Released for bank upload" });
+      setView(null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not approve the payment");
+    }
+  };
   const [receipt, setReceipt] = React.useState(false);
   const [payOpen, setPayOpen] = React.useState(false);
   const [view, setView] = React.useState<Payment | null>(null);
@@ -102,8 +114,8 @@ export default function PaymentsPage() {
 
       <SidePanel open={!!view} onOpenChange={(o) => !o && setView(null)} title={<span className="font-mono">{view?.number}</span>} width={440}
         footer={
-          view?.status === "pending_approval" && role.approves ? (
-            <Button variant="primary" onClick={() => { approve(view.id); toast.success(`${view.number} approved`, { description: "Released for bank upload" }); setView(null); }}>
+          view?.status === "pending_approval" && canApprove ? (
+            <Button variant="primary" onClick={() => void approve(view)}>
               Approve payment
             </Button>
           ) : undefined
@@ -144,7 +156,9 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   const record = useFinance((s) => s.recordPayment);
   const rules = useSettings((s) => s.rules);
   const limit = rules.find((r) => r.docType === "Vendor payment" && r.active)?.threshold ?? Infinity;
-  const vendors = parties.filter((p) => p.type.includes("vendor"));
+  const vendors = useVendors().filter((p) => p.type.includes("vendor"));
+  const live = useFinance((s) => s.mode === "api");
+  const [saving, setSaving] = React.useState(false);
   const [partyId, setPartyId] = React.useState("");
   const [amount, setAmount] = React.useState(0);
   const [mode, setMode] = React.useState<PayMode>("NEFT");
@@ -169,13 +183,23 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            onClick={() => {
+            disabled={saving}
+            onClick={async () => {
               if (!vendor) return setErr("Select a vendor");
               if (amount <= 0) return setErr("Enter an amount");
               if (amount > vendor.outstanding && vendor.outstanding > 0) return setErr(`Amount exceeds payable of ${formatINR(vendor.outstanding)}`);
-              const p = record({ date: TODAY, partyId, amount, mode, bank: "HDFC Bank ··4417", reference: "—", allocations: bill ? [{ doc: bill, amount }] : [] }, needsApproval);
-              toast.success(needsApproval ? `${p.number} sent for approval` : `${p.number} posted`, { description: needsApproval ? `Above ${formatINR(limit)} limit (FR-PL-04)` : vendor.name });
-              onOpenChange(false);
+              setErr("");
+              setSaving(true);
+              try {
+                const p = await record({ date: TODAY, partyId, amount, mode, bank: "HDFC Bank ··4417", reference: "—", allocations: bill.trim() ? [{ doc: bill.trim(), amount }] : [] }, needsApproval);
+                const waiting = p.status === "pending_approval";
+                toast.success(waiting ? `${p.number} sent for approval` : `${p.number} posted`, { description: waiting ? `Above ${formatINR(limit)} limit (FR-PL-04)` : vendor.name });
+                onOpenChange(false);
+              } catch (error) {
+                setErr(error instanceof Error ? error.message : "Could not record the payment");
+              } finally {
+                setSaving(false);
+              }
             }}
           >
             {needsApproval ? "Submit for approval" : "Post payment"}
@@ -190,7 +214,7 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}{v.msme ? " (MSME)" : ""}</option>)}
           </Select>
         </Field>
-        <Field label="Amount (₹)" required layout="vertical" htmlFor="vp-a" hint={vendor ? `Payable ${formatINR(vendor.outstanding)}` : undefined}>
+        <Field label="Amount (₹)" required layout="vertical" htmlFor="vp-a" hint={vendor && !live ? `Payable ${formatINR(vendor.outstanding)}` : undefined}>
           <Input id="vp-a" type="number" className="text-right" value={amount || ""} onChange={(e) => setAmount(Number(e.target.value))} />
         </Field>
         <Field label="Mode" layout="vertical" htmlFor="vp-m">
@@ -199,7 +223,7 @@ function PaymentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
           </Select>
         </Field>
         <Field label="Against bill" layout="vertical" htmlFor="vp-b">
-          <Input id="vp-b" value={bill} onChange={(e) => setBill(e.target.value)} placeholder="PB/26-27/0287" />
+          <Input id="vp-b" value={bill} onChange={(e) => setBill(e.target.value)} placeholder={live ? "PB-2026-00001" : "PB/26-27/0287"} />
         </Field>
       </div>
       {vendor?.msme && (

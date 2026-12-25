@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { company, itemById, partyById } from "@/lib/data/masters";
+import { tenantApi } from "@/lib/tenant-sync";
 import { daysBetween, TODAY } from "@/lib/utils";
 
 /* ---------------- Types ---------------- */
@@ -15,6 +16,9 @@ export interface InvLine {
   qty: number;
   rate: number;
   discountPct: number;
+  /** Tax rate and HSN fixed when the invoice was raised (tenant invoices); otherwise the item's current ones. */
+  gstRate?: number;
+  hsn?: string;
 }
 
 export interface TimelineEvent {
@@ -42,6 +46,8 @@ export interface Invoice {
   lastError?: string;
   ewayBill?: string;
   paid: number;
+  /** Net value of credit notes less debit notes on this invoice. */
+  credited?: number;
   lines: InvLine[];
   timeline: TimelineEvent[];
 }
@@ -113,11 +119,13 @@ export function invTotals(inv: { lines: InvLine[]; customerId: string }) {
   inv.lines.forEach((l) => {
     const it = itemById(l.itemId);
     const t = l.qty * l.rate * (1 - l.discountPct / 100);
-    const g = (t * it.gstRate) / 100;
+    const gstRate = l.gstRate ?? it.gstRate;
+    const code = l.hsn ?? it.hsn;
+    const g = (t * gstRate) / 100;
     taxable += t;
     tax += g;
-    const k = `${it.hsn}-${it.gstRate}`;
-    const cur = hsn.get(k) ?? { hsn: it.hsn, rate: it.gstRate, taxable: 0, tax: 0 };
+    const k = `${code}-${gstRate}`;
+    const cur = hsn.get(k) ?? { hsn: code, rate: gstRate, taxable: 0, tax: 0 };
     cur.taxable += t;
     cur.tax += g;
     hsn.set(k, cur);
@@ -139,12 +147,12 @@ export function invTotals(inv: { lines: InvLine[]; customerId: string }) {
 
 export function payStatus(inv: Invoice): PayStatus {
   const t = invTotals(inv).total;
-  if (inv.paid >= t - 0.5) return "paid";
+  if (inv.paid + (inv.credited ?? 0) >= t - 0.5) return "paid";
   if (inv.paid > 0) return "partially_paid";
   return "unpaid";
 }
 
-export const balanceDue = (inv: Invoice) => Math.max(0, invTotals(inv).total - inv.paid);
+export const balanceDue = (inv: Invoice) => Math.max(0, invTotals(inv).total - inv.paid - (inv.credited ?? 0));
 export const isOverdue = (inv: Invoice) => inv.status === "posted" && payStatus(inv) !== "paid" && daysBetween(inv.dueDate, TODAY) > 0;
 
 /* ---------------- Seeds ---------------- */
@@ -266,37 +274,65 @@ const seedTally: TallyRun[] = [
 
 const stamp = () => `${TODAY}T${new Date().toTimeString().slice(0, 8)}`;
 
+const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
 interface FinanceState {
+  /** "demo": sample data in memory. "api": the signed-in tenant's own records; the server checks and applies every change. */
+  mode: "demo" | "api";
+  loadTenant: () => Promise<void>;
+  resetToDemo: () => void;
   invoices: Invoice[];
   notes: Note[];
   payments: Payment[];
   eway: EwayBill[];
   tally: TallyRun[];
   nextInv: number;
-  createInvoiceFromDelivery: (d: { number: string; soNumber: string; customerId: string; qty: number; value: number; vehicle: string; itemId: string; discountPct: number }) => Invoice;
-  postInvoice: (id: string) => void;
+  createInvoiceFromDelivery: (d: { id: string; number: string; soNumber: string; customerId: string; qty: number; value: number; vehicle: string; itemId: string; discountPct: number }) => Promise<Invoice>;
+  postInvoice: (id: string) => Promise<Invoice>;
   retryIrn: (id: string) => void;
   completeIrn: (id: string) => void;
   cancelIrn: (id: string, reason: string) => void;
   generateEway: (id: string, vehicle: string, distanceKm: number) => string;
   updateEwayVehicle: (id: string, vehicle: string) => void;
   cancelEway: (id: string) => void;
-  recordReceipt: (p: Omit<Payment, "id" | "number" | "status" | "kind">) => Payment;
-  recordPayment: (p: Omit<Payment, "id" | "number" | "status" | "kind">, needsApproval: boolean) => Payment;
-  approvePayment: (id: string) => void;
-  addNote: (n: Omit<Note, "id" | "number" | "status" | "irnStatus">) => Note;
+  recordReceipt: (p: Omit<Payment, "id" | "number" | "status" | "kind">) => Promise<Payment>;
+  recordPayment: (p: Omit<Payment, "id" | "number" | "status" | "kind">, needsApproval: boolean) => Promise<Payment>;
+  approvePayment: (id: string) => Promise<void>;
+  addNote: (n: Omit<Note, "id" | "number" | "status" | "irnStatus">) => Promise<Note>;
   addTallyRun: (r: Omit<TallyRun, "id">) => void;
 }
 
-export const useFinance = create<FinanceState>()((set, get) => ({
+const demoState = () => ({
+  mode: "demo" as const,
   invoices: seedInvoices,
   notes: seedNotes,
   payments: seedPayments,
   eway: seedEway,
   tally: seedTally,
   nextInv: 414,
+});
 
-  createInvoiceFromDelivery: (d) => {
+/** The list with these invoices replaced by the server's copies. */
+const merge = (list: Invoice[], changed: Invoice[]) => list.map((i) => changed.find((c) => c.id === i.id) ?? i);
+const post = <T>(path: string, record?: object) => tenantApi<T>("finance", path, "POST", record ? { record } : {});
+
+export const useFinance = create<FinanceState>()((set, get) => ({
+  ...demoState(),
+
+  loadTenant: async () => {
+    const data = await tenantApi<{ invoices: Invoice[]; payments: Payment[]; notes: Note[] }>("finance", "");
+    // e-Way bills and Tally exports have no backend yet, so a tenant starts with none.
+    set({ mode: "api", ...data, eway: [], tally: [] });
+  },
+
+  resetToDemo: () => set(demoState()),
+
+  createInvoiceFromDelivery: async (d) => {
+    if (get().mode === "api") {
+      const inv = await post<Invoice>("/invoices", { id: newId("inv"), deliveryId: d.id, date: TODAY });
+      set((s) => ({ invoices: [inv, ...s.invoices] }));
+      return inv;
+    }
     const n = get().nextInv;
     const gross = d.qty > 0 ? d.value / d.qty / (1 - d.discountPct / 100) : 0;
     const inv: Invoice = {
@@ -319,7 +355,12 @@ export const useFinance = create<FinanceState>()((set, get) => ({
     return inv;
   },
 
-  postInvoice: (id) => {
+  postInvoice: async (id) => {
+    if (get().mode === "api") {
+      const inv = await post<Invoice>(`/invoices/${encodeURIComponent(id)}/post`);
+      set((s) => ({ invoices: merge(s.invoices, [inv]) }));
+      return inv;
+    }
     if (company.einvoiceApplicable) setTimeout(() => get().completeIrn(id), 1800);
     set((s) => ({
       invoices: s.invoices.map((i) =>
@@ -338,9 +379,12 @@ export const useFinance = create<FinanceState>()((set, get) => ({
           : i,
       ),
     }));
+    return get().invoices.find((i) => i.id === id)!;
   },
 
   retryIrn: (id) => {
+    // Real IRNs come only from the government portal through a GSP; never make one up for a tenant.
+    if (get().mode === "api") return;
     set((s) => ({
       invoices: s.invoices.map((i) =>
         i.id === id
@@ -357,6 +401,7 @@ export const useFinance = create<FinanceState>()((set, get) => ({
   },
 
   completeIrn: (id) => {
+    if (get().mode === "api") return;
     const ack = `1826${Math.floor(1e10 + Math.random() * 9e10)}`;
     set((s) => ({
       invoices: s.invoices.map((i) =>
@@ -411,7 +456,12 @@ export const useFinance = create<FinanceState>()((set, get) => ({
   updateEwayVehicle: (id, vehicle) => set((s) => ({ eway: s.eway.map((e) => (e.id === id ? { ...e, vehicle } : e)) })),
   cancelEway: (id) => set((s) => ({ eway: s.eway.map((e) => (e.id === id ? { ...e, status: "cancelled" } : e)) })),
 
-  recordReceipt: (p) => {
+  recordReceipt: async (p) => {
+    if (get().mode === "api") {
+      const { payment, invoices } = await post<{ payment: Payment; invoices: Invoice[] }>("/receipts", { ...p, id: newId("rct") });
+      set((s) => ({ payments: [payment, ...s.payments], invoices: merge(s.invoices, invoices) }));
+      return payment;
+    }
     const count = get().payments.filter((x) => x.kind === "receipt").length;
     const pay: Payment = { ...p, id: `r${Date.now()}`, kind: "receipt", number: `RCT/26-27/0${207 + count}`, status: "posted" };
     set((s) => ({
@@ -426,16 +476,33 @@ export const useFinance = create<FinanceState>()((set, get) => ({
     return pay;
   },
 
-  recordPayment: (p, needsApproval) => {
+  recordPayment: async (p, needsApproval) => {
+    if (get().mode === "api") {
+      const payment = await post<Payment>("/payments", { ...p, id: newId("pay") });
+      set((s) => ({ payments: [payment, ...s.payments] }));
+      return payment;
+    }
     const count = get().payments.filter((x) => x.kind === "payment").length;
     const pay: Payment = { ...p, id: `p${Date.now()}`, kind: "payment", number: `PAY/26-27/0${160 + count}`, status: needsApproval ? "pending_approval" : "posted" };
     set((s) => ({ payments: [pay, ...s.payments] }));
     return pay;
   },
 
-  approvePayment: (id) => set((s) => ({ payments: s.payments.map((p) => (p.id === id ? { ...p, status: "posted", reference: p.reference === "—" ? "UTR pending bank upload" : p.reference } : p)) })),
+  approvePayment: async (id) => {
+    if (get().mode === "api") {
+      const payment = await post<Payment>(`/payments/${encodeURIComponent(id)}/approve`);
+      set((s) => ({ payments: s.payments.map((p) => (p.id === id ? payment : p)) }));
+      return;
+    }
+    set((s) => ({ payments: s.payments.map((p) => (p.id === id ? { ...p, status: "posted", reference: p.reference === "—" ? "UTR pending bank upload" : p.reference } : p)) }));
+  },
 
-  addNote: (n) => {
+  addNote: async (n) => {
+    if (get().mode === "api") {
+      const { note, invoice } = await post<{ note: Note; invoice: Invoice | null }>("/notes", { ...n, id: newId("note") });
+      set((s) => ({ notes: [note, ...s.notes], invoices: invoice ? merge(s.invoices, [invoice]) : s.invoices }));
+      return note;
+    }
     const count = get().notes.filter((x) => x.type === n.type).length;
     const note: Note = { ...n, id: `n${Date.now()}`, number: `${n.type === "credit" ? "CN" : "DN"}/26-27/00${n.type === "credit" ? 13 + count : 6 + count}`, status: "posted", irnStatus: "irn_pending" };
     set((s) => ({ notes: [note, ...s.notes] }));

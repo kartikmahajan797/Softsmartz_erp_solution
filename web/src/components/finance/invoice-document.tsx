@@ -1,7 +1,8 @@
 "use client";
 
 import { company, itemById, partyById } from "@/lib/data/masters";
-import { type Invoice, invTotals } from "@/lib/store/finance";
+import { useApp } from "@/lib/store/app";
+import { type Invoice, invTotals, useFinance } from "@/lib/store/finance";
 import { useSettings } from "@/lib/store/settings";
 import { amountInWords, cn, formatDate, formatDateTime, formatINR, formatNum } from "@/lib/utils";
 
@@ -40,7 +41,15 @@ export function QrPlaceholder({ seed, size = 96 }: { seed: string; size?: number
 
 /** A rendered GST tax invoice, laid out like the printed PDF (FR-PL-07, FR-FI-03/04). */
 export function InvoiceDocument({ inv }: { inv: Invoice }) {
-  const profile = useSettings((s) => s.profile);
+  const sample = useSettings((s) => s.profile);
+  const tenant = useApp((s) => s.session?.tenant);
+  const live = useFinance((s) => s.mode === "api");
+  // The settings profile is sample data. A tenant's invoice carries its own registered details, and leaves
+  // out what we do not hold yet (street address, contact, bank account) rather than print someone else's.
+  const profile = live
+    ? { legalName: company.name, address: [tenant?.city, company.state].filter(Boolean).join(", "), gstin: company.gstin, pan: company.gstin.slice(2, 12), contact: "", bank: null, brandColour: sample.brandColour, invoiceFooter: "" }
+    : { ...sample, contact: `${sample.email} · ${sample.phone}`, bank: { name: sample.bankName, account: sample.bankAccount, ifsc: sample.ifsc } };
+  const initials = profile.legalName.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   const party = partyById(inv.customerId);
   const t = invTotals(inv);
   const draft = inv.status === "draft";
@@ -63,13 +72,13 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
         <header className="flex flex-wrap items-start justify-between gap-6 border-b border-line pb-5">
           <div className="flex gap-3">
             <div className="flex size-12 shrink-0 items-center justify-center rounded-lg text-lg font-bold text-white" style={{ background: profile.brandColour }}>
-              SP
+              {initials}
             </div>
             <div>
               <div className="text-base font-semibold">{profile.legalName}</div>
               <div className="mt-0.5 max-w-xs text-ink-2">{profile.address}</div>
               <div className="mt-1 font-mono text-[11.5px]">GSTIN {profile.gstin} · PAN {profile.pan}</div>
-              <div className="text-ink-3">{profile.email} · {profile.phone}</div>
+              {profile.contact && <div className="text-ink-3">{profile.contact}</div>}
             </div>
           </div>
           <div className="text-right">
@@ -113,7 +122,7 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
                 {draft
                   ? "IRN and signed QR are obtained from the IRP when this invoice is posted."
                   : inv.irnStatus === "irn_failed"
-                    ? "IRN not yet generated — GSP request failed. Do not dispatch on this copy."
+                    ? "IRN not yet generated. Do not dispatch on this copy."
                     : inv.irnStatus === "irn_pending"
                       ? "IRN request in progress…"
                       : "e-Invoice not applicable."}
@@ -171,11 +180,11 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
                     <div className="font-medium">{it.name}</div>
                     <div className="font-mono text-2xs text-ink-3">{it.code}</div>
                   </td>
-                  <td className="px-2 py-2 font-mono">{it.hsn}</td>
+                  <td className="px-2 py-2 font-mono">{l.hsn ?? it.hsn}</td>
                   <td className="tabular px-2 py-2 text-right">{formatNum(l.qty)} {it.uom}</td>
                   <td className="tabular px-2 py-2 text-right">{formatNum(l.rate)}</td>
                   <td className="tabular px-2 py-2 text-right">{l.discountPct ? `${l.discountPct}%` : "—"}</td>
-                  <td className="tabular px-2 py-2 text-right">{it.gstRate}%</td>
+                  <td className="tabular px-2 py-2 text-right">{l.gstRate ?? it.gstRate}%</td>
                   <td className="tabular px-2 py-2 text-right font-medium">{formatNum(l.qty * l.rate * (1 - l.discountPct / 100))}</td>
                 </tr>
               );
@@ -245,8 +254,14 @@ export function InvoiceDocument({ inv }: { inv: Invoice }) {
         <footer className="mt-6 grid gap-6 border-t border-line pt-4 sm:grid-cols-2">
           <div className="text-[11.5px]">
             <div className="text-2xs font-semibold tracking-wider text-ink-3 uppercase">Bank details</div>
-            <div className="mt-1">{profile.bankName}</div>
-            <div className="font-mono">A/c {profile.bankAccount} · IFSC {profile.ifsc}</div>
+            {profile.bank ? (
+              <>
+                <div className="mt-1">{profile.bank.name}</div>
+                <div className="font-mono">A/c {profile.bank.account} · IFSC {profile.bank.ifsc}</div>
+              </>
+            ) : (
+              <div className="mt-1 text-ink-3">Not added yet</div>
+            )}
             <p className="mt-2 text-ink-3">{profile.invoiceFooter}</p>
           </div>
           <div className="text-right text-[11.5px]">

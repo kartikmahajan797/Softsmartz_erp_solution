@@ -8,7 +8,7 @@ import type { TenantUserIdentity } from "./tenant-guard";
  * scoped to the tenant, with a number series per kind that the server issues.
  */
 
-export const TABLES = { sales: "tenant_sales_records", purchase: "tenant_purchase_records", inventory: "tenant_inventory_records" } as const;
+export const TABLES = { sales: "tenant_sales_records", purchase: "tenant_purchase_records", inventory: "tenant_inventory_records", finance: "tenant_finance_records" } as const;
 export type Table = (typeof TABLES)[keyof typeof TABLES];
 
 export interface KindSpec {
@@ -110,7 +110,7 @@ export async function saveRecord(database: Database, table: Table, user: TenantU
   }
 }
 
-async function issueNumber(client: PoolClient, table: Table, tenantId: string, kind: string, id: string, { prefix, width }: { prefix: string; width: number }) {
+export async function issueNumber(client: PoolClient, table: Table, tenantId: string, kind: string, id: string, { prefix, width }: { prefix: string; width: number }) {
   const existing = await client.query(`SELECT number FROM ${table} WHERE tenant_id = $1 AND kind = $2 AND id = $3`, [tenantId, kind, id]);
   if (existing.rowCount) return existing.rows[0].number as string;
   const escaped = prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");

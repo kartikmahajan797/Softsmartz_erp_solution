@@ -55,7 +55,7 @@ export default function ApprovalsPage() {
     if (status === "rejected" && current.target?.kind === "sales_order") {
       useSales.getState().setStatus(current.target.id, "draft", role.user, `Credit override rejected — ${comment}`, "status");
     }
-    if (status === "approved" && current.target?.kind === "payment") useFinance.getState().approvePayment(current.target.id);
+    if (status === "approved" && current.target?.kind === "payment") void useFinance.getState().approvePayment(current.target.id);
     push({ kind: status === "approved" ? "success" : "info", title: `${current.document} ${status}`, body: `${current.party} · by ${role.user}`, href: current.href });
     toast.success(`${current.document} ${status}`, { description: status === "approved" ? "Document released for the next step" : "Returned to the requester" });
     setComment("");

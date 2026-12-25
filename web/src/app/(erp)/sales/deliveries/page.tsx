@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { useRouter } from "next/navigation";
 import { FileText } from "lucide-react";
 import { toast } from "sonner";
@@ -18,13 +19,26 @@ export default function DeliveriesPage() {
   const orders = useSales((s) => s.orders);
   const create = useFinance((s) => s.createInvoiceFromDelivery);
 
-  const invoice = (d: DeliveryChallan) => {
+  const [busy, setBusy] = React.useState(false);
+
+  const invoice = async (d: DeliveryChallan) => {
     const so = orders.find((o) => o.number === d.soNumber);
     const line = so?.lines.find((l) => Math.abs(d.value / d.qty - l.rate * (1 - l.discountPct / 100)) < 1) ?? so?.lines[0];
-    const inv = create({ number: d.number, soNumber: d.soNumber, customerId: d.customerId, qty: d.qty, value: d.value, vehicle: d.vehicle, itemId: line?.itemId ?? "i9", discountPct: line?.discountPct ?? 0 });
+    const inv = await create({ id: d.id, number: d.number, soNumber: d.soNumber, customerId: d.customerId, qty: d.qty, value: d.value, vehicle: d.vehicle, itemId: line?.itemId ?? "i9", discountPct: line?.discountPct ?? 0 });
     useSales.getState().markDeliveryInvoiced(d.id);
     toast.success(`Draft invoice ${inv.number} created`, { description: `From ${d.number} · review and post`, action: { label: "Open", onClick: () => router.push(`/finance/invoices/${inv.id}`) } });
-    return inv;
+  };
+  /** One at a time, so invoice numbers follow the challan order. */
+  const invoiceAll = async (rows: DeliveryChallan[]) => {
+    setBusy(true);
+    for (const d of rows) {
+      try {
+        await invoice(d);
+      } catch (error) {
+        toast.error(`${d.number} was not invoiced`, { description: error instanceof Error ? error.message : undefined });
+      }
+    }
+    setBusy(false);
   };
 
   const columns: Column<DeliveryChallan>[] = [
@@ -44,7 +58,7 @@ export default function DeliveriesPage() {
         r.invoiced ? (
           <Badge tone="success">Invoiced</Badge>
         ) : r.status === "posted" ? (
-          <Button size="xs" variant="subtle" onClick={(e) => { e.stopPropagation(); invoice(r); }}>
+          <Button size="xs" variant="subtle" disabled={busy} onClick={(e) => { e.stopPropagation(); void invoiceAll([r]); }}>
             <FileText className="!size-3" /> Create invoice
           </Button>
         ) : (
@@ -79,7 +93,7 @@ export default function DeliveriesPage() {
           variant: "primary",
           run: (rows) => {
             const ok = rows.filter((r) => !r.invoiced && r.status === "posted");
-            ok.forEach(invoice);
+            void invoiceAll(ok);
             if (!ok.length) toast.error("Select posted challans that are not invoiced");
           },
         },

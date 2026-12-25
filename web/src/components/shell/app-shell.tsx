@@ -17,6 +17,7 @@ import { loadPurchaseModule, resetPurchaseDemo } from "@/lib/store/rfq";
 import { useMfg } from "@/lib/store/manufacturing";
 import { useJobwork } from "@/lib/store/jobwork";
 import { useHr } from "@/lib/store/hr";
+import { useFinance } from "@/lib/store/finance";
 import { moduleForPath } from "@/lib/nav";
 import { usePlatform } from "@/lib/store/platform";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!tenantId) {
       if (useSales.getState().mode === "api") useSales.getState().resetToDemo();
       if (usePurchase.getState().mode === "api") resetPurchaseDemo();
+      if (useFinance.getState().mode === "api") useFinance.getState().resetToDemo();
       if (useInventory.getState().mode === "api") useInventory.getState().resetToDemo();
       if (useMfg.getState().mode === "api") useMfg.getState().resetToDemo();
       if (useJobwork.getState().mode === "api") useJobwork.getState().resetToDemo();
@@ -66,9 +68,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!hrOn && useHr.getState().mode === "api") useHr.getState().resetToDemo();
     // Sales and purchase both need the "Sales, purchase & inventory" module.
     const load = () => {
-      void useSales.getState().loadTenant().catch(() => undefined);
-      void loadPurchaseModule().catch(() => undefined);
-      void useInventory.getState().loadTenant().catch(() => undefined);
+      // Finance documents show customer, vendor and item names, so they load once those are in.
+      void Promise.allSettled([useSales.getState().loadTenant(), loadPurchaseModule(), useInventory.getState().loadTenant()])
+        .then(() => useFinance.getState().loadTenant())
+        .catch(() => undefined);
       void useMfg.getState().loadTenant().catch(() => undefined);
       if (jobworkOn) void useJobwork.getState().loadTenant().catch(() => undefined);
       if (hrOn) void useHr.getState().loadTenant().catch(() => undefined);

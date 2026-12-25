@@ -27,6 +27,7 @@ export default function TallyPage() {
   const role = useRole();
   const runs = useFinance((s) => s.tally);
   const addRun = useFinance((s) => s.addTallyRun);
+  const live = useFinance((s) => s.mode === "api");
   const [mode, setMode] = React.useState<"commercial" | "full">("commercial");
   const [period, setPeriod] = React.useState("Sep 2026");
   const [masters, setMasters] = React.useState(true);
@@ -37,6 +38,8 @@ export default function TallyPage() {
   const total = types.reduce((a, t) => a + counts[t], 0);
 
   const run = () => {
+    // The voucher counts here are samples; do not hand a tenant a made-up export.
+    if (live) return toast.error("Tally export is not available yet for your company's data");
     setProgress(0);
     const iv = setInterval(() => {
       setProgress((p) => {

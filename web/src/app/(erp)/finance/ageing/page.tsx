@@ -9,9 +9,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
-import { type Party, parties } from "@/lib/data/masters";
+import { type Party, parties, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { balanceDue, useFinance } from "@/lib/store/finance";
+import { billTotals, usePurchase } from "@/lib/store/purchase";
 import { cn, daysBetween, formatINR, formatLakh, TODAY } from "@/lib/utils";
 
 const BUCKETS = ["Not due", "1-30", "31-60", "61-90", "90+"] as const;
@@ -45,6 +46,9 @@ interface Row {
 export default function AgeingPage() {
   const role = useRole();
   const invoices = useFinance((s) => s.invoices);
+  const payments = useFinance((s) => s.payments);
+  const live = useFinance((s) => s.mode === "api");
+  const bills = usePurchase((s) => s.bills);
   const [tab, setTab] = React.useState("ar");
   const [selected, setSelected] = React.useState<string[]>([]);
   const [preview, setPreview] = React.useState(false);
@@ -54,7 +58,7 @@ export default function AgeingPage() {
     invoices
       .filter((i) => i.status === "posted" && balanceDue(i) > 0)
       .forEach((i) => {
-        const p = parties.find((x) => x.id === i.customerId)!;
+        const p = partyById(i.customerId);
         const r = m.get(p.id) ?? { party: p, buckets: { "Not due": 0, "1-30": 0, "31-60": 0, "61-90": 0, "90+": 0 }, total: 0, docs: 0 };
         const b = balanceDue(i);
         r.buckets[bucketOf(i.dueDate)] += b;
@@ -65,7 +69,22 @@ export default function AgeingPage() {
     return [...m.values()].sort((a, b) => b.total - a.total);
   }, [invoices]);
 
-  const ap: Row[] = parties
+  /** A tenant's payables: posted purchase bills less the payments made against them. */
+  const liveAp = () => {
+    const m = new Map<string, Row>();
+    bills.filter((b) => b.status === "posted").forEach((b) => {
+      const paid = payments.filter((p) => p.kind === "payment" && p.status === "posted").flatMap((p) => p.allocations).filter((a) => a.doc === b.number).reduce((a, x) => a + x.amount, 0);
+      const due = billTotals(b).total - paid;
+      if (due <= 0.5) return;
+      const r = m.get(b.vendorId) ?? { party: partyById(b.vendorId), buckets: { "Not due": 0, "1-30": 0, "31-60": 0, "61-90": 0, "90+": 0 }, total: 0, docs: 0 };
+      r.buckets[bucketOf(b.dueDate)] += due;
+      r.total += due;
+      r.docs += 1;
+      m.set(b.vendorId, r);
+    });
+    return [...m.values()].sort((a, b) => b.total - a.total);
+  };
+  const ap: Row[] = live ? liveAp() : parties
     .filter((p) => p.type.includes("vendor") && p.outstanding > 0)
     .map((p) => {
       const split = payableSplit[p.id] ?? [1, 0, 0, 0, 0];
