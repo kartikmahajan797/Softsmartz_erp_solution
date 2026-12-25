@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Field, Input, ReadValue, Select, Textarea } from "@/components/ui/form";
 import { Dialog, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/overlay";
 import { MsmeBadge, useItemName } from "@/components/inventory/shared";
-import { company, partyById } from "@/lib/data/masters";
+import { itemById, company, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type POLine, type PurchaseOrder, PO_APPROVAL_LIMIT, poTotals, usePurchase, usePurchaseLoading, useVendors } from "@/lib/store/purchase";
@@ -65,7 +65,7 @@ export default function PurchaseOrderPage() {
 
   if (!isNew && !po) return <div className="p-10 text-center text-sm text-ink-3">Purchase order not found. <Link href="/purchase/orders" className="text-primary-700 underline">Back</Link></div>;
 
-  const it = (iid: string) => items.find((i) => i.id === iid)!;
+  const it = (iid: string) => items.find((i) => i.id === iid) ?? itemById(iid);
   const editable = isNew || po!.status === "draft";
   const showRates = role.key !== "store";
   const vendor = d.vendorId ? partyById(d.vendorId) : undefined;

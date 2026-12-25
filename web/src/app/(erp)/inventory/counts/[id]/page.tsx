@@ -10,7 +10,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form";
 import { SignedQty, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { whById } from "@/lib/data/masters";
+import { itemById, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { COUNT_VARIANCE_LIMIT, useInventory, useInventoryLoading } from "@/lib/store/inventory";
 import { cn, formatDate, formatINR, formatLakh, formatNum } from "@/lib/utils";
@@ -37,7 +37,7 @@ export default function CountPage() {
 
   if (!c) return <div className="p-10 text-center text-sm text-ink-3">Count not found. <Link href="/inventory/counts" className="text-primary-700 underline">Back</Link></div>;
 
-  const it = (iid: string) => items.find((i) => i.id === iid)!;
+  const it = (iid: string) => items.find((i) => i.id === iid) ?? itemById(iid);
   const editing = c.status === "counting";
   const hideSystem = editing && c.blind;
   const counted = c.lines.filter((l) => l.counted !== null).length;

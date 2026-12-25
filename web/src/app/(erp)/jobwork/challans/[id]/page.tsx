@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { DueChip, MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { company, defaultWarehouse, partyById } from "@/lib/data/masters";
+import { itemById, company, defaultWarehouse, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { freeQty, useInventory } from "@/lib/store/inventory";
 import { ALERT_DAYS, type Challan, type ChallanLine, challanState, dueDate, pendingQty, useJobwork } from "@/lib/store/jobwork";
@@ -72,7 +72,7 @@ export default function ChallanPage() {
   const jw = d.jobWorkerId ? partyById(d.jobWorkerId) : undefined;
   const jobWorkers = vendors.filter((p) => p.type.includes("job_worker"));
   const inter = !!jw && jw.stateCode !== company.stateCode;
-  const it = (iid: string) => items.find((i) => i.id === iid)!;
+  const it = (iid: string) => items.find((i) => i.id === iid) ?? itemById(iid);
   const st = c ? challanState(c) : null;
   const due = dueDate(d);
   const setLine = (lid: string, patch: Partial<ChallanLine>) => setD((x) => ({ ...x, lines: x.lines.map((l) => (l.id === lid ? { ...l, ...patch } : l)) }));

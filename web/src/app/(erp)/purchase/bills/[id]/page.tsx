@@ -10,7 +10,7 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue } from "@/components/ui/form";
 import { MsmeBadge, useItemName } from "@/components/inventory/shared";
-import { partyById } from "@/lib/data/masters";
+import { itemById, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type BillLine, TOLERANCE, billMatched, billTotals, lineMatch, usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
@@ -41,7 +41,7 @@ export default function BillPage() {
   const matched = billMatched(b);
   const editable = b.status !== "posted" && b.status !== "pending_approval";
   const totals = billTotals(b);
-  const it = (iid: string) => items.find((i) => i.id === iid)!;
+  const it = (iid: string) => items.find((i) => i.id === iid) ?? itemById(iid);
   const varianceValue = b.lines.reduce((a, l) => a + l.billQty * l.billRate - l.grnQty * l.poRate, 0);
 
   const setLine = (lid: string, patch: Partial<BillLine>) => updateBill(b.id, { lines: b.lines.map((l) => (l.id === lid ? { ...l, ...patch } : l)) });

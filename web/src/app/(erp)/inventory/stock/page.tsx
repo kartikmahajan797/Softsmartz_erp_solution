@@ -8,7 +8,7 @@ import type { Column } from "@/components/erp/data-table";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/overlay";
 import { ItemCell, StockStatus, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { whById } from "@/lib/data/masters";
+import { itemById, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { type Lot, stockByItem, useInventory } from "@/lib/store/inventory";
 import { cn, formatDate, formatINR, formatLakh, formatNum } from "@/lib/utils";
@@ -31,7 +31,7 @@ export default function StockOverviewPage() {
       lots
         .filter((l) => l.qty !== 0)
         .map((l) => {
-          const it = items.find((i) => i.id === l.itemId)!;
+          const it = items.find((i) => i.id === l.itemId) ?? itemById(l.itemId);
           return { ...l, code: it.code, category: it.category, uom: it.uom };
         }),
     [lots, items],

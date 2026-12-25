@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, ReadValue, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { MsmeBadge, WarehouseChip, useItemName } from "@/components/inventory/shared";
-import { partyById, whById } from "@/lib/data/masters";
+import { itemById, partyById, whById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type GRN, type GRNLine, TOLERANCE, usePurchase, usePurchaseLoading } from "@/lib/store/purchase";
@@ -44,7 +44,7 @@ export default function GRNPage() {
   if (!g || !d) return <div className="p-10 text-center text-sm text-ink-3">Goods receipt not found. <Link href="/purchase/receipts" className="text-primary-700 underline">Back</Link></div>;
 
   const draft = g.status === "draft";
-  const it = (iid: string) => items.find((i) => i.id === iid)!;
+  const it = (iid: string) => items.find((i) => i.id === iid) ?? itemById(iid);
   const vendor = partyById(g.vendorId);
   const setLine = (lid: string, patch: Partial<GRNLine>) =>
     setD((x) => x && { ...x, lines: x.lines.map((l) => (l.id === lid ? { ...l, ...patch, rejected: Math.max(0, (patch.received ?? l.received) - (patch.accepted ?? l.accepted)) } : l)) });

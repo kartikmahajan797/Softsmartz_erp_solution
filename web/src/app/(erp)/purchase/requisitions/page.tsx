@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/form";
 import { Dialog } from "@/components/ui/overlay";
 import { ItemCell, useItemName } from "@/components/inventory/shared";
-import { partyById } from "@/lib/data/masters";
+import { itemById, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type Requisition, usePurchase, useVendors } from "@/lib/store/purchase";
@@ -33,7 +33,7 @@ export default function RequisitionsPage() {
   const { convertPRs, cancelPR } = usePurchase.getState();
   const [creating, setCreating] = React.useState(false);
   const name = useItemName();
-  const it = (id: string) => items.find((i) => i.id === id)!;
+  const it = (id: string) => items.find((i) => i.id === id) ?? itemById(id);
 
   const columns: Column<Requisition>[] = [
     { key: "number", header: "Number", value: (r) => r.number, cell: (r) => <span className="font-mono text-[12.5px] font-medium">{r.number}</span> },

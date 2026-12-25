@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/form";
 import { useItemName } from "@/components/inventory/shared";
-import { company, partyById } from "@/lib/data/masters";
+import { itemById, company, partyById } from "@/lib/data/masters";
 import { useRole } from "@/lib/store/app";
 import { useInventory } from "@/lib/store/inventory";
 import { type Challan, pendingQty, useJobwork } from "@/lib/store/jobwork";
@@ -63,7 +63,7 @@ export default function Itc04Page() {
   const periods = reportPeriods(company.turnoverBand);
   const [period, setPeriod] = React.useState("");
   const p = periods.find((x) => x.key === period) ?? periods[0];
-  const it = (id: string) => items.find((i) => i.id === id)!;
+  const it = (id: string) => items.find((i) => i.id === id) ?? itemById(id);
   const issued = challans.filter((c) => c.status !== "draft");
 
   const sent = issued.filter((c) => inRange(c.date, p?.from ?? "", p?.to ?? "")).flatMap((c) => c.lines.map((l) => ({ c, l })));
